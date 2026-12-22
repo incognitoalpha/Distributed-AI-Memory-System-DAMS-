@@ -42,9 +42,10 @@ class ErrorResponseTest {
 
     @Test
     void record_equality() {
-        ErrorResponse response1 = ErrorResponse.of(404, "NOT_FOUND", "Not found", "trace-1");
-        ErrorResponse response2 = ErrorResponse.of(404, "NOT_FOUND", "Not found", "trace-1");
-        ErrorResponse response3 = ErrorResponse.of(404, "NOT_FOUND", "Not found", "trace-2");
+        Instant timestamp = Instant.parse("2026-01-01T00:00:00Z");
+        ErrorResponse response1 = new ErrorResponse(404, "NOT_FOUND", "Not found", "trace-1", timestamp);
+        ErrorResponse response2 = new ErrorResponse(404, "NOT_FOUND", "Not found", "trace-1", timestamp);
+        ErrorResponse response3 = new ErrorResponse(404, "NOT_FOUND", "Not found", "trace-2", timestamp);
 
         assertEquals(response1, response2);
         assertNotEquals(response1, response3);
