@@ -19,7 +19,7 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
 
   kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
     consumer:
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
@@ -50,7 +50,7 @@ management:
 otel:
   exporter:
     otlp:
-      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://jaeger-collector.aimemory-infra.svc.cluster.local:4317}
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4317}
       protocol: grpc
   service:
     name: retrieval-service
@@ -61,7 +61,7 @@ otel:
 # Weaviate configuration
 weaviate:
   host: ${WEAVIATE_HOST:localhost}
-  port: ${WEAVIATE_PORT:8080}
+  port: ${WEAVIATE_PORT:8089}
 
 # OpenSearch configuration
 opensearch:

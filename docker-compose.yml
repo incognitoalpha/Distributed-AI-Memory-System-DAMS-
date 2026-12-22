@@ -9,7 +9,7 @@ services:
       PGDATA: /var/lib/postgresql/data/pgdata
       TZ: UTC
     ports:
-      - "54321:5432"
+      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -27,7 +27,7 @@ services:
       PERSISTENCE_DATA_PATH: /var/lib/weaviate
       CLUSTER_HOSTNAME: weaviate
     ports:
-      - "8080:8080"
+      - "8089:8080"
     volumes:
       - weaviate_data:/var/lib/weaviate
 
@@ -82,13 +82,12 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
     ports:
-      - "9092:9092"
       - "29092:29092"
     depends_on:
       - zookeeper
 
   schema-registry:
-    image: confluentinc/cp-schema-registry:7.6.0
+    image: confluentinc/cp-schema-registry:7.6.1
     container_name: aimemory-schema-registry
     platform: linux/amd64
     environment:
@@ -96,7 +95,7 @@ services:
       SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
       SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
     ports:
-      - "8087:8081"
+      - "8090:8081"
     depends_on:
       - kafka
 
@@ -108,8 +107,9 @@ services:
       SPAN_STORAGE_TYPE: badger
     ports:
       - "16686:16686"
+      - "4317:4317"
       - "4318:4318"
-      - "6831:6831"
+      - "6831:6831/udp"
     volumes:
       - jaeger_data:/var/lib/jaeger
 
