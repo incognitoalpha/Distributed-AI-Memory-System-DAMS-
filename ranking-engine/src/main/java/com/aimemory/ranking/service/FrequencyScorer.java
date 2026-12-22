@@ -30,7 +30,7 @@ public class FrequencyScorer {
      * @return score between 0.0 and 1.0
      */
     public double computeScore(long retrievalCount) {
-        if (retrievalCount <= 0) {
+        if (retrievalCount <= 0 || retrievalCap <= 0) {
             return 0.0;
         }
         return Math.min(1.0, Math.log1p(retrievalCount) / Math.log1p(retrievalCap));

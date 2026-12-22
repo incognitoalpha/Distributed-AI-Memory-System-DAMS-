@@ -23,7 +23,7 @@ spring:
 
 grpc:
   client:
-    retrieval-service:
+    retrievalService:
       address: static://localhost:9090
       negotiationType: PLAINTEXT
 

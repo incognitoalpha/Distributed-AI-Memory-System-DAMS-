@@ -60,6 +60,9 @@ public class SoftDeleteService {
      * @return number of memories soft-deleted
      */
     public int softDeleteBatch(List<UUID> memoryIds) {
+        if (memoryIds == null || memoryIds.isEmpty()) {
+            return 0;
+        }
         log.info("Batch soft-deleting {} memories", memoryIds.size());
 
         int deleted = 0;

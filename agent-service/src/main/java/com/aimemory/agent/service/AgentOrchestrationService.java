@@ -99,12 +99,16 @@ public class AgentOrchestrationService {
         event.put("agentResponse", agentResponse);
         event.put("timestamp", Instant.now().toString());
 
-        kafkaTemplate.send("agent.conversation", conversationId.toString(), event)
-                .whenComplete((result, ex) -> {
-                    if (ex != null) {
-                        log.error("Failed to publish conversation event", ex);
-                    }
-                });
+        try {
+            kafkaTemplate.send("agent.conversation", conversationId.toString(), event)
+                    .whenComplete((result, ex) -> {
+                        if (ex != null) {
+                            log.error("Failed to publish conversation event", ex);
+                        }
+                    });
+        } catch (Exception e) {
+            log.error("Failed to enqueue conversation event", e);
+        }
     }
 
     private void extractAndIngestMemories(UUID tenantId, UUID userId, UUID conversationId, String response) {
@@ -121,7 +125,18 @@ public class AgentOrchestrationService {
         event.put("agentResponse", response);
         event.put("timestamp", Instant.now().toString());
 
-        kafkaTemplate.send("agent.conversation", conversationId.toString(), event);
+        try {
+            kafkaTemplate.send("agent.conversation", conversationId.toString(), event)
+                    .whenComplete((result, ex) -> {
+                        if (ex != null) {
+                            log.error("Failed to publish memory extraction event for conversationId={}",
+                                    conversationId, ex);
+                        }
+                    });
+        } catch (Exception e) {
+            log.error("Failed to enqueue memory extraction event for conversationId={}",
+                    conversationId, e);
+        }
     }
 
     public record AgentResponse(String response, int memoriesUsed, boolean error) {}

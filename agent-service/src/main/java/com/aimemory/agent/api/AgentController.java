@@ -38,6 +38,13 @@ public class AgentController {
         UUID tenantId = TenantContext.getTenantId();
         UUID userId = TenantContext.getUserId();
 
+        if (tenantId == null || userId == null) {
+            throw new IllegalArgumentException("Missing or invalid tenant/user identity headers");
+        }
+        if (request.message() == null || request.message().isBlank()) {
+            throw new IllegalArgumentException("Message must not be null or blank");
+        }
+
         log.info("Conversation request: tenantId={}, userId={}", tenantId, userId);
 
         UUID conversationId = request.conversationId() != null
@@ -51,12 +58,12 @@ public class AgentController {
                 conversationId
         );
 
-        return ResponseEntity.ok(Map.of(
-                "response", response.response(),
-                "conversationId", conversationId.toString(),
-                "memoriesUsed", response.memoriesUsed(),
-                "error", response.error()
-        ));
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("response", response.response());
+        body.put("conversationId", conversationId.toString());
+        body.put("memoriesUsed", response.memoriesUsed());
+        body.put("error", response.error());
+        return ResponseEntity.ok(body);
     }
 
     /**

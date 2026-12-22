@@ -137,21 +137,20 @@ public class MemoryWriteService {
             throw new MemoryNotFoundException(memoryId, "Cannot update soft-deleted memory");
         }
 
-        // Create new version record for old content
-        MemoryVersion version = new MemoryVersion();
-        version.setMemoryId(existing.getMemoryId());
-        version.setVersion(existing.getVersion());
-        version.setContent(existing.getContent());
-        version.setModifiedBy(userId);
-        version.setChangeReason("Superseded by update");
-        memoryVersionRepository.save(version);
-
         // Update the memory
         existing.setContent(content);
         existing.setVersion(existing.getVersion() + 1);
-        existing.setReplacesMemoryId(null);
 
         Memory saved = memoryRepository.save(existing);
+
+        // Create version snapshot for the new content
+        MemoryVersion version = new MemoryVersion();
+        version.setMemoryId(saved.getMemoryId());
+        version.setVersion(saved.getVersion());
+        version.setContent(saved.getContent());
+        version.setModifiedBy(userId);
+        version.setChangeReason("Updated content");
+        memoryVersionRepository.save(version);
 
         // Check for conflicts with the new version
         conflictResolutionService.detectAndCreateConflict(saved);

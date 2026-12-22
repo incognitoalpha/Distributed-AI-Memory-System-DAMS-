@@ -62,7 +62,7 @@ public class Memory {
     @Column(nullable = false)
     private long retrievalCount = 0;
 
-    @Column(nullable = false)
+    @Column
     private Instant lastRetrievedAt;
 
     @Column(nullable = false)

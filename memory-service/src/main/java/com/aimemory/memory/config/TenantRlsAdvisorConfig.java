@@ -23,7 +23,6 @@ public class TenantRlsAdvisorConfig {
         // Target any method on any Repository
         pointcut.setExpression("this(org.springframework.data.repository.Repository)");
         
-        System.out.println("DEBUG: Registering TenantRlsAdvisor targeting repositories.");
         return new DefaultPointcutAdvisor(pointcut, new TenantRlsInterceptor(entityManager));
     }
 }

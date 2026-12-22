@@ -9,7 +9,8 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  * @author agent
  * @since 1.0.0
  */
-@SpringBootApplication
+@SpringBootApplication(scanBasePackages = "com.aimemory")
+@org.springframework.scheduling.annotation.EnableScheduling
 public class PruningEngineApplication {
 
     public static void main(String[] args) {

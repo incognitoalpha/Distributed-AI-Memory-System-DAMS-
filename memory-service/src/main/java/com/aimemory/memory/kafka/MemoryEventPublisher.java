@@ -103,7 +103,7 @@ public class MemoryEventPublisher {
         event.put("eventType", "MEMORY_PRUNED");
         event.put("memoryId", memoryId.toString());
         event.put("tenantId", tenantId.toString());
-        event.put("userId", userId.toString());
+        event.put("userId", userId != null ? userId.toString() : null);
         event.put("timestamp", Instant.now().toString());
 
         kafkaTemplate.send("memory.pruned", memoryId.toString(), event)

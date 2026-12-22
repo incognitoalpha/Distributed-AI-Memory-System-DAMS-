@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.core.Ordered;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
@@ -20,7 +21,6 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * Global filter that validates JWT tokens on incoming requests.
@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
  * @since 1.0.0
  */
 @Component
-public class JwtAuthFilter implements GlobalFilter {
+public class JwtAuthFilter implements GlobalFilter, Ordered {
 
     private static final Logger log = LoggerFactory.getLogger(JwtAuthFilter.class);
     private static final String AUTHORIZATION_HEADER = "Authorization";
@@ -75,16 +75,34 @@ public class JwtAuthFilter implements GlobalFilter {
             @SuppressWarnings("unchecked")
             List<String> roles = claims.get("roles", List.class);
 
-            exchange.getAttributes().put("tenantId", UUID.fromString(tenantId));
-            exchange.getAttributes().put("userId", UUID.fromString(userId));
+            UUID parsedTenantId = parseUuidClaim(tenantId);
+            UUID parsedUserId = parseUuidClaim(userId);
+            if (parsedTenantId == null || parsedUserId == null) {
+                log.warn("JWT missing valid tenantId/userId claim for path: {}", path);
+                return unauthorized(exchange.getResponse(), "Invalid token claims");
+            }
+
+            exchange.getAttributes().put("tenantId", parsedTenantId);
+            exchange.getAttributes().put("userId", parsedUserId);
             exchange.getAttributes().put("roles", roles != null ? roles : List.of());
 
             log.debug("JWT validated for userId={} tenantId={}", userId, tenantId);
 
             return chain.filter(exchange);
-        } catch (JwtException e) {
+        } catch (JwtException | IllegalArgumentException e) {
             log.warn("JWT validation failed for path {}: {}", path, e.getMessage());
             return unauthorized(exchange.getResponse(), "Invalid or expired token");
+        }
+    }
+
+    private static UUID parseUuidClaim(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(value);
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 
@@ -100,6 +118,13 @@ public class JwtAuthFilter implements GlobalFilter {
         response.setStatusCode(HttpStatus.UNAUTHORIZED);
         response.getHeaders().add("Content-Type", "application/json");
         String body = String.format("{\"error\":\"UNAUTHORIZED\",\"message\":\"%s\"}", message);
-        return response.writeWith(Mono.just(response.bufferFactory().wrap(body.getBytes())));
+        return response.writeWith(Mono.just(response.bufferFactory()
+                .wrap(body.getBytes(StandardCharsets.UTF_8))));
+    }
+
+    @Override
+    public int getOrder() {
+        // Must run before TenantInjectionFilter so exchange attributes are populated.
+        return Ordered.HIGHEST_PRECEDENCE;
     }
 }

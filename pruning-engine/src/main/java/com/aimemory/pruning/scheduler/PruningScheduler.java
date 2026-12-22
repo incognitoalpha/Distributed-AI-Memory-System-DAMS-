@@ -73,7 +73,7 @@ public class PruningScheduler {
 
                 // Publish memory.pruned events
                 for (UUID memoryId : candidates) {
-                    publishPrunedEvent(memoryId, tenantId);
+                    publishPrunedEvent(memoryId, tenantId, null);
                 }
 
                 // Optionally summarize memories before pruning
@@ -115,11 +115,12 @@ public class PruningScheduler {
         return List.of();
     }
 
-    private void publishPrunedEvent(UUID memoryId, UUID tenantId) {
+    private void publishPrunedEvent(UUID memoryId, UUID tenantId, UUID userId) {
         Map<String, Object> event = new HashMap<>();
         event.put("eventType", "MEMORY_PRUNED");
         event.put("memoryId", memoryId.toString());
         event.put("tenantId", tenantId.toString());
+        event.put("userId", userId != null ? userId.toString() : null);
         event.put("timestamp", Instant.now().toString());
 
         kafkaTemplate.send("memory.pruned", memoryId.toString(), event)

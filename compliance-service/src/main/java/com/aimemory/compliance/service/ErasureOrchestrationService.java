@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
@@ -70,13 +71,16 @@ public class ErasureOrchestrationService {
             // Step 1: Soft-delete all memories for the user in primary DB
             softDeleteUserMemories(tenantId, userId);
 
-            // Step 2: Publish audit event for compliance tracking
+            // Step 2: Record the compliance request for status tracking
+            createRequestRecord(tenantId, userId, requestId);
+
+            // Step 3: Publish audit event for compliance tracking
             publishAuditEvent(tenantId, userId, "ERASURE_INITIATED", requestId);
 
-            // Step 3: Queue Weaviate vector deletion (async, eventually consistent)
+            // Step 4: Queue Weaviate vector deletion (async, eventually consistent)
             queueVectorDeletion(tenantId, userId);
 
-            // Step 4: Queue OpenSearch document deletion (async)
+            // Step 5: Queue OpenSearch document deletion (async)
             queueSearchDeletion(tenantId, userId);
 
             log.info("GDPR erasure successfully initiated: requestId={}", requestId);
@@ -100,15 +104,31 @@ public class ErasureOrchestrationService {
         completionCounter.increment();
     }
 
+    @Value("${gdpr.soft-delete-hold-days:30}")
+    private int softDeleteHoldDays = 30;
+
     private void softDeleteUserMemories(UUID tenantId, UUID userId) {
         log.debug("Executing soft-delete for userId={} tenantId={}", userId, tenantId);
 
-        String sql = "UPDATE memories SET soft_deleted = true, soft_deleted_at = ? " +
+        Instant now = Instant.now();
+        Instant hardDeleteEligibleAt = now.plusSeconds((long) softDeleteHoldDays * 24 * 60 * 60);
+
+        String sql = "UPDATE memories SET soft_deleted = true, soft_deleted_at = ?, " +
+                     "hard_delete_eligible_at = ? " +
                      "WHERE tenant_id = ? AND user_id = ? AND soft_deleted = false";
         
-        int rowsAffected = jdbcTemplate.update(sql, Instant.now(), tenantId, userId);
+        int rowsAffected = jdbcTemplate.update(
+                sql, now, hardDeleteEligibleAt, tenantId, userId);
         
         log.info("Soft-deleted {} memory records for userId={}", rowsAffected, userId);
+    }
+
+    private void createRequestRecord(UUID tenantId, UUID userId, UUID requestId) {
+        Instant now = Instant.now();
+        String sql = "INSERT INTO compliance_requests " +
+                     "(id, tenant_id, user_id, request_type, status, created_at, updated_at) " +
+                     "VALUES (?, ?, ?, 'ERASURE', 'PROCESSING', ?, ?)";
+        jdbcTemplate.update(sql, requestId, tenantId, userId, now, now);
     }
 
     private void publishAuditEvent(UUID tenantId, UUID userId, String eventType, UUID requestId) {
@@ -136,7 +156,12 @@ public class ErasureOrchestrationService {
         event.put("userId", userId.toString());
         event.put("timestamp", Instant.now().toString());
 
-        kafkaTemplate.send("compliance.vector-deletion", userId.toString(), event);
+        kafkaTemplate.send("compliance.vector-deletion", userId.toString(), event)
+                .whenComplete((result, ex) -> {
+                    if (ex != null) {
+                        log.error("Failed to publish vector deletion event for userId={}", userId, ex);
+                    }
+                });
     }
 
     private void queueSearchDeletion(UUID tenantId, UUID userId) {
@@ -148,7 +173,12 @@ public class ErasureOrchestrationService {
         event.put("userId", userId.toString());
         event.put("timestamp", Instant.now().toString());
 
-        kafkaTemplate.send("compliance.search-deletion", userId.toString(), event);
+        kafkaTemplate.send("compliance.search-deletion", userId.toString(), event)
+                .whenComplete((result, ex) -> {
+                    if (ex != null) {
+                        log.error("Failed to publish search deletion event for userId={}", userId, ex);
+                    }
+                });
     }
 
     private void updateRequestStatus(UUID requestId, String status) {

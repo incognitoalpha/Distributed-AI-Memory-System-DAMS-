@@ -39,7 +39,7 @@ public class ContextBudgetAllocator {
             int tokenBudget,
             int hardLimit) {
 
-        if (reRanked.isEmpty()) {
+        if (reRanked == null || reRanked.isEmpty()) {
             return List.of();
         }
 
@@ -56,10 +56,15 @@ public class ContextBudgetAllocator {
         List<ReRankingService.RankedMemory> selected = new java.util.ArrayList<>();
 
         for (ReRankingService.RankedMemory memory : sorted) {
+            if (selected.size() >= hardLimit) {
+                break;
+            }
+
             int memoryTokens = tokenCalculator.estimateTokens(memory.content());
 
-            if (totalTokens + memoryTokens > tokenBudget || selected.size() >= hardLimit) {
-                break;
+            if (totalTokens + memoryTokens > tokenBudget) {
+                // Skip this memory and try smaller lower-ranked ones.
+                continue;
             }
 
             selected.add(memory);

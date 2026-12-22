@@ -8,8 +8,8 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.sql.Statement;
 
 /**
  * Configuration to enhance database connectivity with RLS support.
@@ -22,6 +22,9 @@ import java.sql.Statement;
  */
 @Configuration
 public class DatabaseConfig {
+
+    /** Sentinel tenant used when no tenant context is present; safe to cast to UUID. */
+    private static final String NIL_TENANT_ID = "00000000-0000-0000-0000-000000000000";
 
     @Bean
     @Primary
@@ -55,17 +58,18 @@ public class DatabaseConfig {
         }
 
         private void setTenantContext(Connection connection) throws SQLException {
-            try (Statement stmt = connection.createStatement()) {
-                if (TenantContext.isSet()) {
-                    String tenantId = TenantContext.getTenantId().toString();
-                    // Use SET instead of SET LOCAL to ensure it sticks to the session
-                    // even if called outside a formal transaction block.
-                    // The value will be overwritten by the next getConnection() call.
-                    stmt.execute("SET app.current_tenant_id = '" + tenantId + "'");
-                } else {
-                    // Clear the setting if no tenant is contextually available
-                    stmt.execute("SET app.current_tenant_id = ''");
-                }
+            String tenantId = TenantContext.isSet()
+                    ? TenantContext.getTenantId().toString()
+                    : NIL_TENANT_ID;
+
+            // Use set_config with a bound parameter to avoid SQL injection and to keep
+            // the value a valid UUID for RLS policies (an empty string fails ::UUID casts).
+            // is_local=false sets it for the session so it sticks outside a transaction;
+            // it is overwritten on the next getConnection() call.
+            try (PreparedStatement stmt = connection.prepareStatement(
+                    "SELECT set_config('app.current_tenant_id', ?, false)")) {
+                stmt.setString(1, tenantId);
+                stmt.execute();
             }
         }
     }

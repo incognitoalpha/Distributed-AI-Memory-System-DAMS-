@@ -35,16 +35,37 @@ public class TenantInjectionFilter implements GlobalFilter, Ordered {
         @SuppressWarnings("unchecked")
         java.util.List<String> roles = exchange.getAttribute("roles");
 
-        if (tenantId != null && userId != null) {
+        boolean hasTenant = tenantId != null;
+        boolean hasUser = userId != null;
+        boolean hasClientSuppliedHeaders = exchange.getRequest().getHeaders().containsKey(TENANT_HEADER)
+                || exchange.getRequest().getHeaders().containsKey(USER_HEADER)
+                || exchange.getRequest().getHeaders().containsKey(ROLES_HEADER);
+
+        if (hasTenant && hasUser) {
+            // Replace (never append to) client-supplied identity headers so they cannot be spoofed.
             ServerHttpRequest mutatedRequest = exchange.getRequest().mutate()
-                    .header(TENANT_HEADER, tenantId.toString())
-                    .header(USER_HEADER, userId.toString())
-                    .header(ROLES_HEADER, roles != null ? String.join(",", roles) : "")
+                    .headers(headers -> {
+                        headers.set(TENANT_HEADER, tenantId.toString());
+                        headers.set(USER_HEADER, userId.toString());
+                        headers.set(ROLES_HEADER, roles != null ? String.join(",", roles) : "");
+                    })
                     .build();
 
             log.debug("Injected headers: tenantId={} userId={}", tenantId, userId);
 
             return chain.filter(exchange.mutate().request(mutatedRequest).build());
+        }
+
+        if (hasClientSuppliedHeaders) {
+            // Strip untrusted identity headers when no authenticated identity is present.
+            ServerHttpRequest sanitizedRequest = exchange.getRequest().mutate()
+                    .headers(headers -> {
+                        headers.remove(TENANT_HEADER);
+                        headers.remove(USER_HEADER);
+                        headers.remove(ROLES_HEADER);
+                    })
+                    .build();
+            return chain.filter(exchange.mutate().request(sanitizedRequest).build());
         }
 
         return chain.filter(exchange);

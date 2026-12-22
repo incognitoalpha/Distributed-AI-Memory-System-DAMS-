@@ -29,7 +29,7 @@ public class SummarizationService {
      * @return the new semantic memory content
      */
     public String summarizeMemories(List<MemoryContent> memories, UUID tenantId, UUID userId) {
-        if (memories.isEmpty()) {
+        if (memories == null || memories.isEmpty()) {
             return "";
         }
 
@@ -60,6 +60,9 @@ public class SummarizationService {
         // Combine first parts of each memory
         for (int i = 0; i < Math.min(3, memories.size()); i++) {
             String content = memories.get(i).content();
+            if (content == null) {
+                content = "";
+            }
             if (content.length() > 100) {
                 content = content.substring(0, 100) + "...";
             }

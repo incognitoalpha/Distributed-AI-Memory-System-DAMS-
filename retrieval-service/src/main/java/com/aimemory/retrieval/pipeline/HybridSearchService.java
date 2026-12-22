@@ -37,6 +37,10 @@ public class HybridSearchService {
             UUID userId,
             int limit) {
 
+        if (limit <= 0) {
+            return List.of();
+        }
+
         log.debug("Starting hybrid search: tenantId={}, userId={}, limit={}", tenantId, userId, limit);
 
         // Stage 1: Dense vector search (Weaviate)
@@ -60,7 +64,7 @@ public class HybridSearchService {
     private List<MemoryCandidate> performDenseSearch(String hydeDocument, UUID tenantId, UUID userId) {
         // In production: call Weaviate with nearVector search
         // For build: return mock results
-        return generateMockCandidates("dense", 20);
+        return generateMockCandidates("dense", 20, tenantId, userId);
     }
 
     /**
@@ -69,7 +73,7 @@ public class HybridSearchService {
     private List<MemoryCandidate> performSparseSearch(String query, UUID tenantId, UUID userId) {
         // In production: call OpenSearch with BM25 query
         // For build: return mock results
-        return generateMockCandidates("sparse", 20);
+        return generateMockCandidates("sparse", 20, tenantId, userId);
     }
 
     /**
@@ -110,15 +114,22 @@ public class HybridSearchService {
                 .toList();
     }
 
-    private List<MemoryCandidate> generateMockCandidates(String source, int count) {
+    private List<MemoryCandidate> generateMockCandidates(
+            String source, int count, UUID tenantId, UUID userId) {
         List<MemoryCandidate> candidates = new ArrayList<>();
         for (int i = 0; i < count; i++) {
+            // Deterministic IDs shared between dense and sparse mock results so RRF can fuse them.
+            UUID memoryId = UUID.nameUUIDFromBytes(
+                    (tenantId + ":" + userId + ":" + i).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            UUID conversationId = UUID.nameUUIDFromBytes(
+                    ("conversation:" + tenantId + ":" + userId + ":" + i)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
             candidates.add(new MemoryCandidate(
-                    UUID.randomUUID(),
+                    memoryId,
                     "Memory content " + i + " from " + source + " search with relevant information about the query.",
                     1.0 - (i * 0.03), // Decreasing score
                     "EPISODIC",
-                    UUID.randomUUID(),
+                    conversationId,
                     1,
                     0.5
             ));

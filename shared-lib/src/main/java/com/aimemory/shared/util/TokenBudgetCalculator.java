@@ -41,10 +41,10 @@ public class TokenBudgetCalculator {
      * @return estimated token count
      */
     public int estimateTokensByWords(String text) {
-        if (text == null || text.isEmpty()) {
+        if (text == null || text.isBlank()) {
             return 0;
         }
-        String[] words = text.split("\\s+");
+        String[] words = text.trim().split("\\s+");
         return (int) Math.ceil(words.length * TOKENS_PER_WORD_APPROXIMATION);
     }
 
@@ -56,6 +56,9 @@ public class TokenBudgetCalculator {
      * @return true if all texts fit within the budget
      */
     public boolean fitsInBudget(Iterable<String> texts, int tokenBudget) {
+        if (texts == null) {
+            return true;
+        }
         int totalTokens = 0;
         for (String text : texts) {
             totalTokens += estimateTokens(text);
@@ -75,12 +78,17 @@ public class TokenBudgetCalculator {
      */
     public java.util.List<String> trimToBudget(java.util.List<String> texts, int tokenBudget) {
         java.util.List<String> result = new java.util.ArrayList<>();
+        if (texts == null) {
+            return result;
+        }
         int usedTokens = 0;
 
         for (String text : texts) {
             int textTokens = estimateTokens(text);
             if (usedTokens + textTokens > tokenBudget) {
-                break;
+                // Skip items that do not fit instead of stopping, so a smaller
+                // lower-ranked item can still use the remaining budget.
+                continue;
             }
             result.add(text);
             usedTokens += textTokens;

@@ -1,6 +1,7 @@
 package com.aimemory.auth.service;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
@@ -26,6 +27,9 @@ import java.util.UUID;
 public class TokenService {
 
     private static final Logger log = LoggerFactory.getLogger(TokenService.class);
+
+    /** Expired tokens may still be refreshed for up to 7 days after expiry. */
+    private static final long REFRESH_GRACE_SECONDS = 7L * 24 * 60 * 60;
 
     private final SecretKey secretKey;
     private final long jwtExpirySeconds;
@@ -100,24 +104,41 @@ public class TokenService {
      */
     @SuppressWarnings("unchecked")
     public List<String> extractRoles(Claims claims) {
-        return claims.get("roles", List.class);
+        List<String> roles = claims.get("roles", List.class);
+        return roles != null ? roles : List.of();
     }
 
     /**
      * Checks if a token is expired.
      */
     public boolean isTokenExpired(Claims claims) {
-        return claims.getExpiration().before(Date.from(Instant.now()));
+        Date expiration = claims.getExpiration();
+        return expiration == null || expiration.before(Date.from(Instant.now()));
     }
 
     /**
      * Refreshes an existing token, returning a new token with same claims.
+     * Tokens expired within the refresh grace period are accepted as long as
+     * their signature is valid.
      *
      * @param token the existing token
      * @return a new token with extended expiry
      */
     public String refreshToken(String token) {
-        Claims claims = validateToken(token);
+        Claims claims;
+        try {
+            claims = validateToken(token);
+        } catch (ExpiredJwtException e) {
+            // Signature was already verified before the expiry check failed.
+            claims = e.getClaims();
+            Date expiration = claims.getExpiration();
+            if (expiration == null
+                    || expiration.toInstant().plusSeconds(REFRESH_GRACE_SECONDS)
+                    .isBefore(Instant.now())) {
+                throw e;
+            }
+            log.info("Refreshing expired token within grace period");
+        }
         UUID tenantId = extractTenantId(claims);
         UUID userId = extractUserId(claims);
         List<String> roles = extractRoles(claims);

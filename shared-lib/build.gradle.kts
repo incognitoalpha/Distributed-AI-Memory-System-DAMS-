@@ -8,7 +8,10 @@ plugins {
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter")
     implementation("org.springframework.boot:spring-boot-starter-validation")
-    implementation("org.springframework.boot:spring-boot-starter-security")
+    // Only the web abstraction is needed for GlobalExceptionHandler. Keeping the
+    // security starter out of shared-lib prevents every consuming service from
+    // accidentally enabling Spring Security's default authenticated-everything config.
+    implementation("org.springframework:spring-web")
     implementation("org.springframework.boot:spring-boot-starter-aop")
 
     // gRPC and Protobuf

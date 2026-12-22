@@ -7,6 +7,7 @@ import com.aimemory.auth.service.TokenService;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -27,9 +28,13 @@ public class AuthController {
     private static final Logger log = LoggerFactory.getLogger(AuthController.class);
 
     private final TokenService tokenService;
+    private final long jwtExpirySeconds;
 
-    public AuthController(TokenService tokenService) {
+    public AuthController(
+            TokenService tokenService,
+            @Value("${jwt.expiry-seconds:3600}") long jwtExpirySeconds) {
         this.tokenService = tokenService;
+        this.jwtExpirySeconds = jwtExpirySeconds;
     }
 
     /**
@@ -52,7 +57,7 @@ public class AuthController {
         TokenResponse response = new TokenResponse(
                 token,
                 "Bearer",
-                3600, // Should match config
+                jwtExpirySeconds,
                 Instant.now()
         );
 
@@ -73,7 +78,7 @@ public class AuthController {
         TokenResponse response = new TokenResponse(
                 newToken,
                 "Bearer",
-                3600,
+                jwtExpirySeconds,
                 Instant.now()
         );
 

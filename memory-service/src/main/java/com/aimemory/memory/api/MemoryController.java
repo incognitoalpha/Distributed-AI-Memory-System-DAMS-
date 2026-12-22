@@ -87,7 +87,7 @@ public class MemoryController {
     @PreAuthorize("hasRole('AGENT') or hasRole('USER')")
     public ResponseEntity<MemoryResponse> updateMemory(
             @PathVariable UUID memoryId,
-            @RequestBody UpdateMemoryRequest request,
+            @Valid @RequestBody UpdateMemoryRequest request,
             @AuthenticationPrincipal UserDetails principal) {
 
         UUID tenantId = TenantContext.getTenantId();
@@ -134,6 +134,8 @@ public class MemoryController {
     /**
      * Request record for updating memory content.
      */
-    public record UpdateMemoryRequest(String content) {
+    public record UpdateMemoryRequest(
+            @jakarta.validation.constraints.NotBlank(message = "Content is required")
+            String content) {
     }
 }

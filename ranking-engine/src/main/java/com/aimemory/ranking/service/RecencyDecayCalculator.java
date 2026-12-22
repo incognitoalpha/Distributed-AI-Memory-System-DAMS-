@@ -31,8 +31,11 @@ public class RecencyDecayCalculator {
      * @return score between 0.0 and 1.0
      */
     public double computeScore(Instant createdAt) {
-        long ageInDays = ChronoUnit.DAYS.between(createdAt, Instant.now());
-        return Math.pow(0.5, ageInDays / halfLifeDays);
+        if (createdAt == null) {
+            return 1.0;
+        }
+        long ageInDays = Math.max(0, ChronoUnit.DAYS.between(createdAt, Instant.now()));
+        return Math.min(1.0, Math.pow(0.5, ageInDays / halfLifeDays));
     }
 
     public double getHalfLifeDays() {

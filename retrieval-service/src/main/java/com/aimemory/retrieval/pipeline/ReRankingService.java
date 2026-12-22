@@ -28,19 +28,21 @@ public class ReRankingService {
      * @return re-ranked list of memories
      */
     public List<RankedMemory> reRank(String query, List<HybridSearchService.MemoryCandidate> candidates) {
-        if (candidates.isEmpty()) {
+        if (candidates == null || candidates.isEmpty()) {
             return List.of();
         }
 
+        String safeQuery = query != null ? query : "";
+
         log.debug("Re-ranking {} candidates for query: {}", candidates.size(),
-                query.substring(0, Math.min(50, query.length())));
+                safeQuery.substring(0, Math.min(50, safeQuery.length())));
 
         // In production, call cross-encoder API (Cohere or local model)
         // For build: use simple scoring based on content similarity
 
         List<RankedMemory> ranked = candidates.stream()
                 .map(candidate -> {
-                    double crossEncoderScore = calculateSimpleScore(query, candidate.content());
+                    double crossEncoderScore = calculateSimpleScore(safeQuery, candidate.content());
                     double finalScore = (candidate.score() * 0.3) + (crossEncoderScore * 0.7);
 
                     return new RankedMemory(
@@ -65,6 +67,10 @@ public class ReRankingService {
      * In production, use a cross-encoder model.
      */
     private double calculateSimpleScore(String query, String content) {
+        if (query == null || query.isBlank() || content == null || content.isBlank()) {
+            return 0.0;
+        }
+
         String[] queryTerms = query.toLowerCase().split("\\W+");
         String[] contentTerms = content.toLowerCase().split("\\W+");
 
@@ -72,7 +78,8 @@ public class ReRankingService {
         for (String term : queryTerms) {
             if (term.length() > 3) {
                 for (String contentTerm : contentTerms) {
-                    if (contentTerm.contains(term) || term.contains(contentTerm)) {
+                    if (!contentTerm.isEmpty()
+                            && (contentTerm.contains(term) || term.contains(contentTerm))) {
                         matches++;
                         break;
                     }

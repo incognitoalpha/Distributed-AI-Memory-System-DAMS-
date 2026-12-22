@@ -43,6 +43,9 @@ public class EmbeddingGenerationService {
      */
     @CircuitBreaker(name = "openai", fallbackMethod = "generateEmbeddingFallback")
     public EmbeddingResult generateEmbedding(String text) {
+        if (text == null || text.isBlank()) {
+            throw new IllegalArgumentException("Text to embed must not be null or blank");
+        }
         log.debug("Generating embedding for text (length={})", text.length());
 
         try {
@@ -93,6 +96,9 @@ public class EmbeddingGenerationService {
      * Batch generates embeddings for multiple texts.
      */
     public List<EmbeddingResult> generateEmbeddings(List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return List.of();
+        }
         return texts.stream()
                 .map(this::generateEmbedding)
                 .toList();

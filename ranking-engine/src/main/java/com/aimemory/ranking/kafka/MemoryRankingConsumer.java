@@ -36,6 +36,9 @@ public class MemoryRankingConsumer {
         String memoryId = (String) event.get("memoryId");
         String tenantId = (String) event.get("tenantId");
         String createdAtStr = (String) event.get("createdAt");
+        if (createdAtStr == null) {
+            createdAtStr = (String) event.get("timestamp");
+        }
 
         log.info("Computing importance for new memory: memoryId={}, tenantId={}", memoryId, tenantId);
 

@@ -7,7 +7,6 @@ plugins {
 dependencies {
     implementation(project(":shared-lib"))
     implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-security")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.postgresql:postgresql")
     implementation("net.devh:grpc-client-spring-boot-starter:2.15.0.RELEASE")

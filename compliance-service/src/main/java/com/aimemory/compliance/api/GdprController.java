@@ -44,6 +44,12 @@ public class GdprController {
 
         UUID tenantId = TenantContext.getTenantId();
         UUID userId = request.userId();
+        if (tenantId == null) {
+            throw new IllegalArgumentException("Missing tenant identity");
+        }
+        if (userId == null) {
+            throw new IllegalArgumentException("userId is required");
+        }
         UUID requestId = UUID.randomUUID();
 
         log.info("Erasure request: requestId={}, tenantId={}, userId={}", requestId, tenantId, userId);
@@ -80,12 +86,23 @@ public class GdprController {
             @RequestHeader("X-Tenant-Id") String tenantIdHeader) {
 
         UUID tenantId = TenantContext.getTenantId();
+        if (tenantId == null && tenantIdHeader != null && !tenantIdHeader.isBlank()) {
+            tenantId = UUID.fromString(tenantIdHeader);
+        }
+        if (tenantId == null) {
+            throw new IllegalArgumentException("Missing tenant identity");
+        }
 
         log.info("Export request: tenantId={}, userId={}", tenantId, userId);
 
         Map<String, Object> data = exportService.exportUserData(tenantId, userId);
 
-        String json = data.toString();
+        String json;
+        try {
+            json = com.aimemory.shared.util.JsonUtils.toJson(data);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("Failed to serialize export data", e);
+        }
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);

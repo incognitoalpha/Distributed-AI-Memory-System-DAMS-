@@ -43,7 +43,7 @@ public class ContextBuilderService {
      * @return complete prompt string
      */
     public String buildPrompt(String userMessage, List<RetrievalServiceGrpcClient.RetrievedMemory> retrievedMemories) {
-        if (retrievedMemories.isEmpty()) {
+        if (retrievedMemories == null || retrievedMemories.isEmpty()) {
             return SYSTEM_PROMPT + "\n\nUser: " + userMessage;
         }
 
@@ -100,7 +100,8 @@ public class ContextBuilderService {
             int tokens = tokenCalculator.estimateTokens(content);
 
             if (usedTokens + tokens > budget) {
-                break;
+                // Skip this memory and try smaller lower-ranked ones.
+                continue;
             }
 
             result.append(String.format("%d. %s\n", i + 1, content));

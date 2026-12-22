@@ -25,6 +25,9 @@ public class QueryRewriterService {
      * @return hypothetical document for embedding
      */
     public String generateHypotheticalDocument(String query) {
+        if (query == null || query.isBlank()) {
+            throw new IllegalArgumentException("Query must not be null or blank");
+        }
         log.debug("Generating HyDE document for query: {}", query.substring(0, Math.min(50, query.length())));
 
         // In production, this would call an LLM to generate a hypothetical document
@@ -53,6 +56,9 @@ public class QueryRewriterService {
      * Can expand abbreviations, add context, etc.
      */
     public String rewriteQuery(String query) {
+        if (query == null) {
+            throw new IllegalArgumentException("Query must not be null");
+        }
         // Simple query rewriting - in production use more sophisticated techniques
         return query.trim();
     }

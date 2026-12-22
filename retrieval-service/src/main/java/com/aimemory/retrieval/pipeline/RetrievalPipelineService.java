@@ -76,6 +76,10 @@ public class RetrievalPipelineService {
         long startTime = System.nanoTime();
 
         try {
+            if (query == null || query.isBlank()) {
+                throw new IllegalArgumentException("Query must not be null or blank");
+            }
+
             log.info("Starting retrieval pipeline: tenantId={}, userId={}, query={}",
                     tenantId, userId, query.substring(0, Math.min(50, query.length())));
 
@@ -97,6 +101,11 @@ public class RetrievalPipelineService {
 
             // Stage 3: Cross-encoder re-ranking
             List<ReRankingService.RankedMemory> reRanked = reRanker.reRank(query, candidates);
+            if (reRanked == null || reRanked.isEmpty()) {
+                log.info("No ranked candidates found for tenantId={} userId={}", tenantId, userId);
+                missRateCounter.increment();
+                return List.of();
+            }
             log.debug("Stage 3 (Re-ranking) complete: top score={}", reRanked.get(0).score());
 
             // Stage 4: Token budget allocation

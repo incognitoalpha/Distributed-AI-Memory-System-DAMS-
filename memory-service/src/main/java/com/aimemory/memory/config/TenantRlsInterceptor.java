@@ -22,22 +22,20 @@ public class TenantRlsInterceptor implements MethodInterceptor {
 
     public TenantRlsInterceptor(EntityManager entityManager) {
         this.entityManager = entityManager;
-        System.out.println("DEBUG: TenantRlsInterceptor initialized!");
     }
 
     @Override
     public Object invoke(MethodInvocation invocation) throws Throwable {
         if (TenantContext.isSet()) {
             String tenantId = TenantContext.getTenantId().toString();
-            System.out.println("DEBUG: Interceptor triggering for tenant: " + tenantId);
-            log.info("Enforcing RLS tenant context for repository: tenantId={}", tenantId);
+            log.debug("Enforcing RLS tenant context for repository: tenantId={}", tenantId);
             
             entityManager.createNativeQuery("SET LOCAL app.current_tenant_id = '" + tenantId + "'")
                          .executeUpdate();
         } else {
-            System.out.println("DEBUG: Interceptor triggering with NO tenant context.");
             // Use the nil UUID to avoid casting errors
-            entityManager.createNativeQuery("SET LOCAL app.current_tenant_id = '00000000-0000-0000-0000-000000000000'")
+            entityManager.createNativeQuery(
+                            "SET LOCAL app.current_tenant_id = '00000000-0000-0000-0000-000000000000'")
                          .executeUpdate();
         }
         

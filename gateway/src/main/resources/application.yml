@@ -28,7 +28,7 @@ spring:
         - id: embedding-service
           uri: http://127.0.0.1:8084
           predicates:
-            - Path=/api/v1/embedding/**
+            - Path=/api/v1/embedding-models/**
         - id: compliance-service
           uri: http://127.0.0.1:8085
           predicates:

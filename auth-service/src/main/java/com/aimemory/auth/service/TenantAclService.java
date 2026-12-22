@@ -64,7 +64,7 @@ public class TenantAclService {
         }
 
         // User can access their own memories
-        if (principalUserId.equals(targetUserId)) {
+        if (principalUserId != null && principalUserId.equals(targetUserId)) {
             return true;
         }
 

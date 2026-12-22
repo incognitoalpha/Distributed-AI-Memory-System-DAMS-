@@ -46,11 +46,13 @@ public class RetrievalController {
         UUID tenantId = UUID.fromString(tenantIdHeader);
         UUID userId = UUID.fromString(userIdHeader);
 
+        int tokenBudget = request.tokenBudget() > 0 ? request.tokenBudget() : 2048;
+
         var memories = pipelineService.retrieve(
                 request.query(),
                 tenantId,
                 userId,
-                request.tokenBudget()
+                tokenBudget
         );
 
         var results = memories.stream()
@@ -66,7 +68,7 @@ public class RetrievalController {
         return ResponseEntity.ok(Map.of(
                 "memories", results,
                 "count", results.size(),
-                "tokenBudget", request.tokenBudget()
+                "tokenBudget", tokenBudget
         ));
     }
 
