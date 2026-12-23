@@ -10,6 +10,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
@@ -110,6 +111,9 @@ public class ErasureOrchestrationService {
     private void softDeleteUserMemories(UUID tenantId, UUID userId) {
         log.debug("Executing soft-delete for userId={} tenantId={}", userId, tenantId);
 
+        jdbcTemplate.queryForObject(
+                "SELECT set_config('app.current_tenant_id', ?, true)", String.class, tenantId.toString());
+
         Instant now = Instant.now();
         Instant hardDeleteEligibleAt = now.plusSeconds((long) softDeleteHoldDays * 24 * 60 * 60);
 
@@ -118,7 +122,7 @@ public class ErasureOrchestrationService {
                      "WHERE tenant_id = ? AND user_id = ? AND soft_deleted = false";
         
         int rowsAffected = jdbcTemplate.update(
-                sql, now, hardDeleteEligibleAt, tenantId, userId);
+                sql, Timestamp.from(now), Timestamp.from(hardDeleteEligibleAt), tenantId, userId);
         
         log.info("Soft-deleted {} memory records for userId={}", rowsAffected, userId);
     }
@@ -128,7 +132,7 @@ public class ErasureOrchestrationService {
         String sql = "INSERT INTO compliance_requests " +
                      "(id, tenant_id, user_id, request_type, status, created_at, updated_at) " +
                      "VALUES (?, ?, ?, 'ERASURE', 'PROCESSING', ?, ?)";
-        jdbcTemplate.update(sql, requestId, tenantId, userId, now, now);
+        jdbcTemplate.update(sql, requestId, tenantId, userId, Timestamp.from(now), Timestamp.from(now));
     }
 
     private void publishAuditEvent(UUID tenantId, UUID userId, String eventType, UUID requestId) {
@@ -185,6 +189,28 @@ public class ErasureOrchestrationService {
         log.debug("Updating compliance request status: requestId={}, status={}", requestId, status);
         
         String sql = "UPDATE compliance_requests SET status = ?, updated_at = ? WHERE id = ?";
-        jdbcTemplate.update(sql, status, Instant.now(), requestId);
+        jdbcTemplate.update(sql, status, Timestamp.from(Instant.now()), requestId);
+    }
+
+    /**
+     * Looks up the current status of a compliance request within a tenant.
+     */
+    public java.util.Optional<Map<String, Object>> getRequestStatus(UUID tenantId, UUID requestId) {
+        String sql = "SELECT id, tenant_id, user_id, request_type, status, created_at, updated_at "
+                + "FROM compliance_requests WHERE id = ? AND tenant_id = ?";
+        java.util.List<Map<String, Object>> rows = jdbcTemplate.query(sql, (rs, rowNum) -> {
+            Map<String, Object> row = new HashMap<>();
+            row.put("requestId", rs.getString("id"));
+            row.put("tenantId", rs.getString("tenant_id"));
+            row.put("userId", rs.getString("user_id"));
+            row.put("requestType", rs.getString("request_type"));
+            row.put("status", rs.getString("status"));
+            row.put("createdAt", rs.getTimestamp("created_at") != null
+                    ? rs.getTimestamp("created_at").toInstant().toString() : null);
+            row.put("updatedAt", rs.getTimestamp("updated_at") != null
+                    ? rs.getTimestamp("updated_at").toInstant().toString() : null);
+            return row;
+        }, requestId, tenantId);
+        return rows.stream().findFirst();
     }
 }

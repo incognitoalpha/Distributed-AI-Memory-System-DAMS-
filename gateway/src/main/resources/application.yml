@@ -14,27 +14,27 @@ spring:
         enabled: false
       routes:
         - id: auth-service
-          uri: http://127.0.0.1:8081
+          uri: ${AUTH_SERVICE_URI:http://127.0.0.1:8081}
           predicates:
             - Path=/auth/**
         - id: memory-service
-          uri: http://127.0.0.1:8082
+          uri: ${MEMORY_SERVICE_URI:http://127.0.0.1:8082}
           predicates:
             - Path=/api/v1/memories/**
         - id: retrieval-service
-          uri: http://127.0.0.1:8083
+          uri: ${RETRIEVAL_SERVICE_URI:http://127.0.0.1:8083}
           predicates:
             - Path=/api/v1/retrieval/**
         - id: embedding-service
-          uri: http://127.0.0.1:8084
+          uri: ${EMBEDDING_SERVICE_URI:http://127.0.0.1:8084}
           predicates:
-            - Path=/api/v1/embedding-models/**
+            - Path=/api/v1/embedding-models/**,/api/v1/embeddings/**
         - id: compliance-service
-          uri: http://127.0.0.1:8085
+          uri: ${COMPLIANCE_SERVICE_URI:http://127.0.0.1:8085}
           predicates:
             - Path=/api/v1/gdpr/**
         - id: agent-service
-          uri: http://127.0.0.1:8086
+          uri: ${AGENT_SERVICE_URI:http://127.0.0.1:8086}
           predicates:
             - Path=/api/v1/agent/**
 

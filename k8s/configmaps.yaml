@@ -16,18 +16,33 @@ data:
   # Kafka configuration
   KAFKA_BOOTSTRAP_SERVERS: "kafka.aimemory-infra.svc.cluster.local:9092"
 
+  # In-cluster service endpoints (gateway routes, retrieval clients, agent gRPC)
+  AUTH_SERVICE_URI: "http://auth-service:8081"
+  MEMORY_SERVICE_URI: "http://memory-service:8082"
+  RETRIEVAL_SERVICE_URI: "http://retrieval-service:8083"
+  EMBEDDING_SERVICE_URI: "http://embedding-service:8084"
+  COMPLIANCE_SERVICE_URI: "http://compliance-service:8085"
+  AGENT_SERVICE_URI: "http://agent-service:8086"
+  EMBEDDING_SERVICE_URL: "http://embedding-service:8084"
+  RETRIEVAL_GRPC_ADDRESS: "static://retrieval-service:9090"
+
   # Weaviate configuration
+  WEAVIATE_HOST: "weaviate.aimemory-infra.svc.cluster.local"
+  WEAVIATE_PORT: "8080"
+  WEAVIATE_SCHEME: "http"
   WEAVIATE_URL: "http://weaviate.aimemory-infra.svc.cluster.local:8080"
 
   # OpenSearch configuration
+  OPENSEARCH_HOST: "opensearch.aimemory-infra.svc.cluster.local"
+  OPENSEARCH_PORT: "9200"
+  OPENSEARCH_SCHEME: "http"
   OPENSEARCH_URL: "http://opensearch.aimemory-infra.svc.cluster.local:9200"
 
-  # JWT configuration
-  JWT_SECRET: "${JWT_SECRET}"
+  # JWT configuration (JWT_SECRET comes from aimemory-secrets)
   JWT_EXPIRATION_MS: "86400000"
 
-  # OpenAI configuration
-  OPENAI_API_KEY: "${OPENAI_API_KEY}"
+  # OpenAI configuration (OPENAI_API_KEY comes from aimemory-secrets)
+  OPENAI_API_ENABLED: "false"
   EMBEDDING_MODEL_NAME: "text-embedding-3-small"
   EMBEDDING_MODEL_DIMENSION: "1536"
 

@@ -51,50 +51,66 @@ public class ConflictResolutionService {
     public void detectAndCreateConflict(Memory memory) {
         log.debug("Checking for conflicts with memoryId={}", memory.getMemoryId());
 
-        List<Memory> recentMemories = memoryRepository.findByTenantIdAndUserId(
+        List<Memory> existingMemories = memoryRepository.findByTenantIdAndUserId(
                 memory.getTenantId(),
                 memory.getUserId()
         );
 
-        for (Memory existing : recentMemories) {
+        java.util.Set<String> newWords = significantWords(memory.getContent());
+        boolean newHasNegation = memory.getContent() != null
+                && containsNegation(memory.getContent().toLowerCase());
+
+        for (Memory existing : existingMemories) {
             if (existing.getMemoryId().equals(memory.getMemoryId())) {
                 continue;
             }
 
-            if (isPotentiallyContradictory(existing.getContent(), memory.getContent())) {
-                createConflictRecord(memory, existing);
+            double similarity = contradictionSimilarity(
+                    existing.getContent(), newWords, newHasNegation);
+            if (similarity > 0.0) {
+                createConflictRecord(memory, existing, similarity);
             }
         }
     }
 
     /**
-     * Simple keyword-based contradiction detection for MVP.
-     * Flags two memories sharing at least three significant words when at least one
-     * contains a negation.
+     * Returns a similarity score (Jaccard over significant words) when the two contents
+     * look contradictory (share at least three significant words and at least one contains
+     * a negation), or 0.0 when they are not considered contradictory.
      */
-    private boolean isPotentiallyContradictory(String content1, String content2) {
-        if (content1 == null || content2 == null) {
-            return false;
+    private double contradictionSimilarity(
+            String content, java.util.Set<String> newWords, boolean newHasNegation) {
+        if (content == null || newWords.isEmpty()) {
+            return 0.0;
+        }
+        String lower = content.toLowerCase();
+        if (!newHasNegation && !containsNegation(lower)) {
+            return 0.0;
         }
 
-        String lower1 = content1.toLowerCase();
-        String lower2 = content2.toLowerCase();
-
-        if (!containsNegation(lower1) && !containsNegation(lower2)) {
-            return false;
+        java.util.Set<String> existingWords = significantWords(content);
+        java.util.Set<String> shared = new java.util.HashSet<>(existingWords);
+        shared.retainAll(newWords);
+        if (shared.size() < 3) {
+            return 0.0;
         }
 
-        String[] words1 = lower1.split("\\W+");
-        String[] words2 = lower2.split("\\W+");
+        java.util.Set<String> union = new java.util.HashSet<>(existingWords);
+        union.addAll(newWords);
+        return union.isEmpty() ? 0.0 : (double) shared.size() / union.size();
+    }
 
-        int sharedContentWords = 0;
-        for (String w1 : words1) {
-            if (w1.length() > 4 && containsWord(words2, w1)) {
-                sharedContentWords++;
+    private static java.util.Set<String> significantWords(String content) {
+        java.util.Set<String> words = new java.util.HashSet<>();
+        if (content == null) {
+            return words;
+        }
+        for (String word : content.toLowerCase().split("\\W+")) {
+            if (word.length() > 4) {
+                words.add(word);
             }
         }
-
-        return sharedContentWords >= 3;
+        return words;
     }
 
     private static final java.util.regex.Pattern NEGATION_PATTERN = java.util.regex.Pattern.compile(
@@ -107,16 +123,7 @@ public class ConflictResolutionService {
         return NEGATION_PATTERN.matcher(lowerContent).find();
     }
 
-    private boolean containsWord(String[] words, String target) {
-        for (String word : words) {
-            if (word.equals(target)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void createConflictRecord(Memory memory, Memory existing) {
+    private void createConflictRecord(Memory memory, Memory existing, double similarityScore) {
         boolean exists = conflictRepository.existsByOldMemoryIdAndNewMemoryId(
                 existing.getMemoryId(), memory.getMemoryId());
 
@@ -128,7 +135,7 @@ public class ConflictResolutionService {
         conflict.setTenantId(memory.getTenantId());
         conflict.setOldMemoryId(existing.getMemoryId());
         conflict.setNewMemoryId(memory.getMemoryId());
-        conflict.setSimilarityScore(1.0); // Placeholder for embedding similarity
+        conflict.setSimilarityScore(similarityScore);
         conflict.setResolutionStrategy(defaultStrategy);
         conflict.setResolved(false);
 

@@ -122,6 +122,7 @@ class MemoryWriteServiceTest {
         assertEquals(1536, saved.getEmbeddingDimension());
         assertEquals(0.0, saved.getImportanceScore());
         assertEquals(0L, saved.getRetrievalCount());
+        assertNull(saved.getLastRetrievedAt());
     }
 
     @Test
@@ -282,6 +283,7 @@ class MemoryWriteServiceTest {
         assertNotNull(memory.getSoftDeletedAt());
         assertNotNull(memory.getHardDeleteEligibleAt());
         verify(memoryRepository).save(memory);
+        verify(eventPublisher).publishMemoryPruned(memoryId, tenantId, memory.getUserId());
     }
 
     @Test

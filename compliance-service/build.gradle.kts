@@ -7,6 +7,7 @@ plugins {
 dependencies {
     implementation(project(":shared-lib"))
     implementation("org.springframework.boot:spring-boot-starter-web")
+    implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.kafka:spring-kafka")
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.postgresql:postgresql")
@@ -28,4 +29,8 @@ tasks.named("bootJar") {
     (this as org.springframework.boot.gradle.tasks.bundling.BootJar).apply {
         archiveBaseName.set("compliance-service")
     }
+}
+
+tasks.withType<org.springframework.boot.gradle.tasks.run.BootRun> {
+    systemProperty("user.timezone", "UTC")
 }

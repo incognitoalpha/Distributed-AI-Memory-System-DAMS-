@@ -100,14 +100,15 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
                                 Integer.toString(burstCapacity),
                                 Long.toString(ttlMillis)))
                 .next()
-                .flatMap(allowed -> allowed != null && allowed == 0L
-                        ? tooManyRequests(exchange)
-                        : chain.filter(exchange))
-                .switchIfEmpty(Mono.defer(() -> chain.filter(exchange)))
+                .map(allowed -> allowed != null ? allowed : 1L)
                 .onErrorResume(e -> {
                     log.warn("Rate limit check failed, allowing request: {}", e.getMessage());
-                    return chain.filter(exchange);
-                });
+                    return Mono.just(1L);
+                })
+                .defaultIfEmpty(1L)
+                .flatMap(allowed -> allowed == 0L
+                        ? tooManyRequests(exchange)
+                        : chain.filter(exchange));
     }
 
     private Mono<Void> tooManyRequests(ServerWebExchange exchange) {

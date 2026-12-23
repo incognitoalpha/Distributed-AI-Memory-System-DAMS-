@@ -1,11 +1,13 @@
 package com.aimemory.retrieval.pipeline;
 
+import com.aimemory.retrieval.kafka.MemoryEventPublisher;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import com.aimemory.shared.exception.RetrievalPipelineException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -31,6 +33,7 @@ public class RetrievalPipelineService {
     private final HybridSearchService hybridSearch;
     private final ReRankingService reRanker;
     private final ContextBudgetAllocator budgetAllocator;
+    private final MemoryEventPublisher eventPublisher;
 
     private final Timer pipelineTimer;
     private final Counter hitRateCounter;
@@ -42,10 +45,22 @@ public class RetrievalPipelineService {
             ReRankingService reRanker,
             ContextBudgetAllocator budgetAllocator,
             MeterRegistry meterRegistry) {
+        this(queryRewriter, hybridSearch, reRanker, budgetAllocator, meterRegistry, null);
+    }
+
+    @Autowired
+    public RetrievalPipelineService(
+            QueryRewriterService queryRewriter,
+            HybridSearchService hybridSearch,
+            ReRankingService reRanker,
+            ContextBudgetAllocator budgetAllocator,
+            MeterRegistry meterRegistry,
+            MemoryEventPublisher eventPublisher) {
         this.queryRewriter = queryRewriter;
         this.hybridSearch = hybridSearch;
         this.reRanker = reRanker;
         this.budgetAllocator = budgetAllocator;
+        this.eventPublisher = eventPublisher;
 
         // Metrics
         this.pipelineTimer = Timer.builder("memory.retrieval.pipeline.duration")
@@ -119,6 +134,11 @@ public class RetrievalPipelineService {
                 missRateCounter.increment();
             } else {
                 hitRateCounter.increment();
+                if (eventPublisher != null) {
+                    for (ReRankingService.RankedMemory memory : result) {
+                        eventPublisher.publishMemoryRetrieved(memory.memoryId(), tenantId, userId);
+                    }
+                }
             }
 
             log.info("Retrieval complete: {} memories returned in {}ms", result.size(), duration);

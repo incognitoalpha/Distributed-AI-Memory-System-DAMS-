@@ -26,11 +26,8 @@ public class RetrievalServiceGrpcClient {
 
     private static final Logger log = LoggerFactory.getLogger(RetrievalServiceGrpcClient.class);
 
-    private final RetrievalServiceGrpc.RetrievalServiceBlockingStub retrievalStub;
-
-    public RetrievalServiceGrpcClient(@GrpcClient("retrievalService") RetrievalServiceGrpc.RetrievalServiceBlockingStub retrievalStub) {
-        this.retrievalStub = retrievalStub;
-    }
+    @GrpcClient("retrievalService")
+    private RetrievalServiceGrpc.RetrievalServiceBlockingStub retrievalStub;
 
     /**
      * Retrieves memories for a given query via gRPC.

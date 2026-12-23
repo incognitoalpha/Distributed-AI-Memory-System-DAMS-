@@ -1,10 +1,26 @@
 package com.aimemory.retrieval.pipeline;
 
+import com.aimemory.retrieval.client.EmbeddingClient;
+import com.aimemory.retrieval.client.MemoryHit;
+import com.aimemory.retrieval.client.OpenSearchClient;
+import com.aimemory.retrieval.client.WeaviateClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import java.util.*;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Service for hybrid search combining dense vector (Weaviate) and sparse BM25 (OpenSearch).
@@ -19,6 +35,30 @@ public class HybridSearchService {
     private static final Logger log = LoggerFactory.getLogger(HybridSearchService.class);
 
     private static final int RRF_K = 60; // RRF constant for ranking fusion
+    private static final int PER_STORE_LIMIT = 20;
+    private static final ExecutorService SEARCH_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+
+    private final WeaviateClient weaviateClient;
+    private final OpenSearchClient openSearchClient;
+    private final EmbeddingClient embeddingClient;
+
+    @Autowired
+    public HybridSearchService(
+            WeaviateClient weaviateClient,
+            OpenSearchClient openSearchClient,
+            EmbeddingClient embeddingClient) {
+        this.weaviateClient = weaviateClient;
+        this.openSearchClient = openSearchClient;
+        this.embeddingClient = embeddingClient;
+    }
+
+    /**
+     * Legacy constructor retained for isolated unit tests. Production beans always use
+     * the Spring-injected clients above.
+     */
+    public HybridSearchService() {
+        this(null, null, null);
+    }
 
     /**
      * Performs parallel hybrid search combining dense and sparse retrieval.
@@ -43,12 +83,23 @@ public class HybridSearchService {
 
         log.debug("Starting hybrid search: tenantId={}, userId={}, limit={}", tenantId, userId, limit);
 
-        // Stage 1: Dense vector search (Weaviate)
-        List<MemoryCandidate> denseResults = performDenseSearch(hydeDocument, tenantId, userId);
+        if (weaviateClient == null || openSearchClient == null || embeddingClient == null) {
+            // Isolated unit-test mode: no external stores configured.
+            List<MemoryCandidate> denseResults = generateSyntheticCandidates("dense", 20, tenantId, userId);
+            List<MemoryCandidate> sparseResults = generateSyntheticCandidates("sparse", 20, tenantId, userId);
+            return fuseResults(denseResults, sparseResults, limit);
+        }
+
+        // Stages 1 & 2: run dense and sparse searches concurrently
+        CompletableFuture<List<MemoryCandidate>> denseFuture = CompletableFuture.supplyAsync(
+                () -> performDenseSearch(hydeDocument, tenantId, userId), SEARCH_EXECUTOR);
+        CompletableFuture<List<MemoryCandidate>> sparseFuture = CompletableFuture.supplyAsync(
+                () -> performSparseSearch(originalQuery, tenantId, userId), SEARCH_EXECUTOR);
+
+        List<MemoryCandidate> denseResults = denseFuture.join();
         log.debug("Dense search returned {} results", denseResults.size());
 
-        // Stage 2: Sparse BM25 search (OpenSearch)
-        List<MemoryCandidate> sparseResults = performSparseSearch(originalQuery, tenantId, userId);
+        List<MemoryCandidate> sparseResults = sparseFuture.join();
         log.debug("Sparse search returned {} results", sparseResults.size());
 
         // Stage 3: Merge using RRF
@@ -62,18 +113,45 @@ public class HybridSearchService {
      * Dense vector search using Weaviate nearVector.
      */
     private List<MemoryCandidate> performDenseSearch(String hydeDocument, UUID tenantId, UUID userId) {
-        // In production: call Weaviate with nearVector search
-        // For build: return mock results
-        return generateMockCandidates("dense", 20, tenantId, userId);
+        try {
+            Optional<List<Double>> embedding = embeddingClient.embed(hydeDocument);
+            if (embedding.isEmpty()) {
+                log.debug("No query embedding available; skipping dense search");
+                return List.of();
+            }
+            return toCandidates(weaviateClient.search(embedding.get(), tenantId, userId, PER_STORE_LIMIT));
+        } catch (Exception e) {
+            log.warn("Dense search failed: {}", e.getMessage());
+            return List.of();
+        }
     }
 
     /**
      * Sparse BM25 search using OpenSearch.
      */
     private List<MemoryCandidate> performSparseSearch(String query, UUID tenantId, UUID userId) {
-        // In production: call OpenSearch with BM25 query
-        // For build: return mock results
-        return generateMockCandidates("sparse", 20, tenantId, userId);
+        try {
+            return toCandidates(openSearchClient.search(query, tenantId, userId, PER_STORE_LIMIT));
+        } catch (Exception e) {
+            log.warn("Sparse search failed: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<MemoryCandidate> toCandidates(List<MemoryHit> hits) {
+        List<MemoryCandidate> candidates = new ArrayList<>();
+        for (MemoryHit hit : hits) {
+            candidates.add(new MemoryCandidate(
+                    hit.memoryId(),
+                    hit.content(),
+                    hit.score(),
+                    hit.memoryType(),
+                    hit.sourceConversationId(),
+                    hit.version(),
+                    hit.importanceScore()
+            ));
+        }
+        return candidates;
     }
 
     /**
@@ -96,38 +174,37 @@ public class HybridSearchService {
             scores.merge(candidate.memoryId(), rrfScore, Double::sum);
         }
 
+        Map<UUID, MemoryCandidate> candidateById = new LinkedHashMap<>();
+        for (MemoryCandidate candidate : dense) {
+            candidateById.putIfAbsent(candidate.memoryId(), candidate);
+        }
+        for (MemoryCandidate candidate : sparse) {
+            candidateById.putIfAbsent(candidate.memoryId(), candidate);
+        }
+
         // Sort by fused score and return top results
         return scores.entrySet().stream()
                 .sorted((a, b) -> Double.compare(b.getValue(), a.getValue()))
                 .limit(limit)
-                .map(entry -> {
-                    // Find the original candidate (prefer dense result if exists)
-                    return dense.stream()
-                            .filter(c -> c.memoryId().equals(entry.getKey()))
-                            .findFirst()
-                            .orElseGet(() -> sparse.stream()
-                                    .filter(c -> c.memoryId().equals(entry.getKey()))
-                                    .findFirst()
-                                    .orElse(null));
-                })
+                .map(entry -> candidateById.get(entry.getKey()))
                 .filter(Objects::nonNull)
                 .toList();
     }
 
-    private List<MemoryCandidate> generateMockCandidates(
+    private List<MemoryCandidate> generateSyntheticCandidates(
             String source, int count, UUID tenantId, UUID userId) {
         List<MemoryCandidate> candidates = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            // Deterministic IDs shared between dense and sparse mock results so RRF can fuse them.
+            // Deterministic IDs shared between dense and sparse synthetic results so RRF can fuse them.
             UUID memoryId = UUID.nameUUIDFromBytes(
-                    (tenantId + ":" + userId + ":" + i).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    (tenantId + ":" + userId + ":" + i).getBytes(StandardCharsets.UTF_8));
             UUID conversationId = UUID.nameUUIDFromBytes(
                     ("conversation:" + tenantId + ":" + userId + ":" + i)
-                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            .getBytes(StandardCharsets.UTF_8));
             candidates.add(new MemoryCandidate(
                     memoryId,
                     "Memory content " + i + " from " + source + " search with relevant information about the query.",
-                    1.0 - (i * 0.03), // Decreasing score
+                    1.0 - (i * 0.03),
                     "EPISODIC",
                     conversationId,
                     1,

@@ -63,6 +63,23 @@ class MemoryEventPublisherTest {
     }
 
     @Test
+    void publishMemoryIngested_handlesNullSourceIds() {
+        Memory memory = createTestMemory();
+        memory.setSourceConversationId(null);
+        memory.setSourceSessionId(null);
+
+        when(kafkaTemplate.send(anyString(), anyString(), anyMap()))
+                .thenReturn(CompletableFuture.completedFuture(mock(SendResult.class)));
+
+        eventPublisher.publishMemoryIngested(memory);
+
+        ArgumentCaptor<Map<String, Object>> eventCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(kafkaTemplate).send(anyString(), anyString(), eventCaptor.capture());
+        assertNull(eventCaptor.getValue().get("sourceConversationId"));
+        assertNull(eventCaptor.getValue().get("sourceSessionId"));
+    }
+
+    @Test
     void publishMemoryVersioned_sendsCorrectEvent() {
         // Arrange
         Memory memory = createTestMemory();

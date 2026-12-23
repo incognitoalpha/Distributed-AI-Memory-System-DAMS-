@@ -44,8 +44,8 @@ public class MemoryEventPublisher {
         event.put("userId", memory.getUserId().toString());
         event.put("content", memory.getContent());
         event.put("memoryType", memory.getMemoryType().name());
-        event.put("sourceConversationId", memory.getSourceConversationId().toString());
-        event.put("sourceSessionId", memory.getSourceSessionId().toString());
+        event.put("sourceConversationId", stringify(memory.getSourceConversationId()));
+        event.put("sourceSessionId", stringify(memory.getSourceSessionId()));
         event.put("embeddingModelVersion", memory.getEmbeddingModelVersion());
         event.put("embeddingDimension", memory.getEmbeddingDimension());
         event.put("timestamp", Instant.now().toString());
@@ -114,5 +114,9 @@ public class MemoryEventPublisher {
                         log.debug("Published memory.pruned event for memoryId={}", memoryId);
                     }
                 });
+    }
+
+    private static String stringify(UUID value) {
+        return value != null ? value.toString() : null;
     }
 }

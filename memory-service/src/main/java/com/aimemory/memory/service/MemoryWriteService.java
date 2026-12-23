@@ -88,7 +88,6 @@ public class MemoryWriteService {
         memory.setEmbeddingDimension(DEFAULT_EMBEDDING_DIMENSION);
         memory.setImportanceScore(0.0);
         memory.setRetrievalCount(0);
-        memory.setLastRetrievedAt(Instant.now());
         memory.setSoftDeleted(false);
 
         Memory saved = memoryRepository.save(memory);
@@ -107,6 +106,7 @@ public class MemoryWriteService {
 
         // Publish Kafka event
         eventPublisher.publishMemoryIngested(saved);
+        createCounter.increment();
 
         log.info("Memory created with id={}", saved.getMemoryId());
         return MemoryResponse.from(saved);
@@ -157,6 +157,7 @@ public class MemoryWriteService {
 
         // Publish versioned event
         eventPublisher.publishMemoryVersioned(saved);
+        updateCounter.increment();
 
         log.info("Memory updated, new version={}", saved.getVersion());
         return MemoryResponse.from(saved);
@@ -210,6 +211,8 @@ public class MemoryWriteService {
         memory.setHardDeleteEligibleAt(now.plusSeconds(30L * 24 * 60 * 60)); // 30 days
 
         memoryRepository.save(memory);
+        eventPublisher.publishMemoryPruned(memoryId, tenantId, memory.getUserId());
+        deleteCounter.increment();
 
         log.info("Memory soft-deleted, hard-delete eligible at={}", memory.getHardDeleteEligibleAt());
     }

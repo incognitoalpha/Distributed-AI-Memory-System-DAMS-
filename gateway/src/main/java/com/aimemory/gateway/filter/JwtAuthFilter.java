@@ -53,7 +53,7 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         }
 
         // Skip validation for auth endpoints (token generation)
-        if (path.startsWith("/auth/")) {
+        if (path.equals("/auth") || path.startsWith("/auth/")) {
             return chain.filter(exchange);
         }
 

@@ -50,9 +50,13 @@ embedding:
     dimension: 1536
 
 # OpenAI configuration
+# Set OPENAI_API_ENABLED=true and OPENAI_API_KEY to call the OpenAI embeddings API.
+# When disabled, a deterministic local hashed bag-of-words embedding is used.
 openai:
   api:
+    enabled: ${OPENAI_API_ENABLED:false}
     key: ${OPENAI_API_KEY:}
+    url: ${OPENAI_API_URL:https://api.openai.com/v1/embeddings}
 
 # Reindex configuration
 reindex:

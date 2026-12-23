@@ -26,6 +26,9 @@ spring:
       value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
       properties:
         spring.json.trusted.packages: "*"
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
 
   data:
     redis:
@@ -62,11 +65,20 @@ otel:
 weaviate:
   host: ${WEAVIATE_HOST:localhost}
   port: ${WEAVIATE_PORT:8089}
+  scheme: ${WEAVIATE_SCHEME:http}
+  class-name: Memory
 
 # OpenSearch configuration
 opensearch:
   host: ${OPENSEARCH_HOST:localhost}
   port: ${OPENSEARCH_PORT:9200}
+  scheme: ${OPENSEARCH_SCHEME:http}
+  index: memories
+
+# Embedding service configuration (used to embed HyDE query documents)
+embedding:
+  service:
+    url: ${EMBEDDING_SERVICE_URL:http://localhost:8084}
 
 # Retrieval configuration
 retrieval:

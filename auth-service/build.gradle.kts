@@ -7,6 +7,7 @@ plugins {
 dependencies {
     implementation(project(":shared-lib"))
     implementation("org.springframework.boot:spring-boot-starter-web")
+    implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-security")
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("io.jsonwebtoken:jjwt-api:0.12.5")
@@ -26,4 +27,8 @@ tasks.named("bootJar") {
     (this as org.springframework.boot.gradle.tasks.bundling.BootJar).apply {
         archiveBaseName.set("auth-service")
     }
+}
+
+tasks.withType<org.springframework.boot.gradle.tasks.run.BootRun> {
+    systemProperty("user.timezone", "UTC")
 }

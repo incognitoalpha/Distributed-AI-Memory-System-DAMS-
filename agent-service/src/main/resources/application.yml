@@ -24,7 +24,7 @@ spring:
 grpc:
   client:
     retrievalService:
-      address: static://localhost:9090
+      address: ${RETRIEVAL_GRPC_ADDRESS:static://localhost:9090}
       negotiationType: PLAINTEXT
 
 management:
@@ -36,9 +36,18 @@ management:
 # LLM configuration
 llm:
   provider: openai
-  model: gpt-4
+  model: ${LLM_MODEL:gpt-4o-mini}
   temperature: 0.7
   timeout-seconds: 30
+
+# OpenAI configuration
+# Set LLM_ENABLED=true and OPENAI_API_KEY to call the OpenAI chat completions API.
+# When disabled, the agent returns a deterministic response grounded in retrieved memories.
+openai:
+  api:
+    enabled: ${LLM_ENABLED:false}
+    key: ${OPENAI_API_KEY:}
+    url: ${OPENAI_API_URL:https://api.openai.com/v1/chat/completions}
 
 # Token budget configuration
 token:

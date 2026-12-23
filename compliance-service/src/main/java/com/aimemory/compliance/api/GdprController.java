@@ -68,13 +68,22 @@ public class GdprController {
      */
     @GetMapping("/erasure/{requestId}")
     public ResponseEntity<Map<String, Object>> getErasureStatus(
-            @PathVariable String requestId) {
+            @PathVariable UUID requestId,
+            @RequestHeader(value = "X-Tenant-Id", required = false) String tenantIdHeader) {
 
-        // In production: query compliance_requests table
-        return ResponseEntity.ok(Map.of(
-                "requestId", requestId,
-                "status", "PROCESSING" // or "COMPLETED", "FAILED"
-        ));
+        UUID tenantId = TenantContext.getTenantId();
+        if (tenantId == null && tenantIdHeader != null && !tenantIdHeader.isBlank()) {
+            tenantId = UUID.fromString(tenantIdHeader);
+        }
+        if (tenantId == null) {
+            throw new IllegalArgumentException("Missing tenant identity");
+        }
+
+        return erasureService.getRequestStatus(tenantId, requestId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.status(404).body(Map.of(
+                        "requestId", requestId.toString(),
+                        "status", "NOT_FOUND")));
     }
 
     /**

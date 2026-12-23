@@ -53,7 +53,7 @@ public interface MemoryRepository extends JpaRepository<Memory, UUID> {
     @Query("SELECT m FROM Memory m WHERE m.tenantId = :tenantId " +
            "AND m.importanceScore < :threshold " +
            "AND m.softDeleted = false " +
-           "AND m.lastRetrievedAt < :cutoffDate")
+           "AND COALESCE(m.lastRetrievedAt, m.createdAt) < :cutoffDate")
     List<Memory> findPruningCandidates(
             @Param("tenantId") UUID tenantId,
             @Param("threshold") double threshold,
@@ -76,5 +76,18 @@ public interface MemoryRepository extends JpaRepository<Memory, UUID> {
             UUID conversationId,
             UUID tenantId,
             boolean softDeleted
+    );
+
+    /**
+     * Checks whether an identical memory already exists for a conversation (ingestion idempotency).
+     */
+    @Query("SELECT CASE WHEN COUNT(m) > 0 THEN true ELSE false END FROM Memory m "
+            + "WHERE m.tenantId = :tenantId AND m.userId = :userId AND m.content = :content "
+            + "AND m.sourceConversationId = :conversationId AND m.softDeleted = false")
+    boolean existsForConversation(
+            @Param("tenantId") UUID tenantId,
+            @Param("userId") UUID userId,
+            @Param("content") String content,
+            @Param("conversationId") UUID conversationId
     );
 }
