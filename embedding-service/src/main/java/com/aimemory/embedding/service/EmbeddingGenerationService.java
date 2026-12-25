@@ -15,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -33,7 +34,11 @@ import java.util.UUID;
  *       (for example {@code nomic-embed-text}, 768 dimensions). Falls back to local
  *       hashing on failure.</li>
  *   <li>{@code openai}: OpenAI embeddings API. Falls back to local hashing on failure.</li>
+ *   <li>{@code gemini}: Google Gemini embeddings API (explicit selection only, so setting
+ *       {@code GEMINI_API_KEY} for chat does not silently change the embedding space).
+ *       Falls back to local hashing on failure.</li>
  * </ul>
+ * <p>Groq does not expose an embeddings API, so Groq is supported for chat/HyDE only.</p>
  *
  * @author agent
  * @since 1.0.0
@@ -70,6 +75,18 @@ public class EmbeddingGenerationService {
     @Value("${embedding.model.name:text-embedding-3-small}")
     private String modelName;
 
+    @Value("${gemini.api-key:${GEMINI_API_KEY:}}")
+    private String geminiApiKey;
+
+    @Value("${gemini.base-url:https://generativelanguage.googleapis.com/v1beta}")
+    private String geminiBaseUrl;
+
+    @Value("${gemini.embedding-model:gemini-embedding-001}")
+    private String geminiEmbeddingModel;
+
+    @Value("${gemini.timeout-seconds:30}")
+    private int geminiTimeoutSeconds;
+
     private final ModelVersionRegistry modelRegistry;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -78,6 +95,14 @@ public class EmbeddingGenerationService {
 
     public EmbeddingGenerationService(ModelVersionRegistry modelRegistry) {
         this.modelRegistry = modelRegistry;
+        this.embeddingProvider = "auto";
+        this.openaiApiKey = "";
+        this.ollamaEmbeddingModel = "";
+        this.modelName = "text-embedding-3-small";
+        this.geminiApiKey = "";
+        this.geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
+        this.geminiEmbeddingModel = "gemini-embedding-001";
+        this.geminiTimeoutSeconds = 30;
     }
 
     /**
@@ -102,6 +127,8 @@ public class EmbeddingGenerationService {
                 vector = callOllama(text, model);
             } else if ("openai".equals(provider)) {
                 vector = callOpenAi(text);
+            } else if ("gemini".equals(provider)) {
+                vector = callGemini(text, model);
             } else {
                 vector = generateLocalEmbedding(text, model.dimension());
             }
@@ -123,6 +150,11 @@ public class EmbeddingGenerationService {
     private String resolveProvider() {
         String configured = embeddingProvider != null ? embeddingProvider.trim().toLowerCase(Locale.ROOT) : "";
         if (!configured.isEmpty() && !"auto".equals(configured)) {
+            if ("gemini".equals(configured)) {
+                // Explicit only: setting GEMINI_API_KEY for chat/HyDE must not silently change
+                // the embedding vector space without a deliberate reindex.
+                return hasText(geminiApiKey) ? "gemini" : "local";
+            }
             return configured;
         }
         if (openaiEnabled && openaiApiKey != null && !openaiApiKey.isBlank()) {
@@ -132,6 +164,54 @@ public class EmbeddingGenerationService {
             return "ollama";
         }
         return "local";
+    }
+
+    private List<Double> callGemini(String text, ModelVersionRegistry.ModelInfo model) throws Exception {
+        String embeddingModel = hasText(geminiEmbeddingModel) ? normalizeModelName(geminiEmbeddingModel) : "gemini-embedding-001";
+        String baseUrl = trimTrailingSlash(hasText(geminiBaseUrl)
+                ? geminiBaseUrl : "https://generativelanguage.googleapis.com/v1beta");
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", "models/" + embeddingModel);
+        payload.put("content", Map.of("parts", List.of(Map.of("text", text))));
+        payload.put("outputDimensionality", Math.max(1, model.dimension()));
+
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create(baseUrl + "/models/" + embeddingModel + ":embedContent"))
+                .timeout(Duration.ofSeconds(Math.max(1, geminiTimeoutSeconds)))
+                .header("x-goog-api-key", geminiApiKey)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("Gemini embeddings request failed with status "
+                    + response.statusCode() + ": " + response.body());
+        }
+        JsonNode root = objectMapper.readTree(response.body());
+        JsonNode embedding = root.path("embedding").path("values");
+        List<Double> vector = toVector(embedding, "Gemini");
+        log.debug("Gemini embedding succeeded with model {}", embeddingModel);
+        return vector;
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private static String normalizeModelName(String model) {
+        String normalized = model.trim();
+        while (normalized.startsWith("models/")) {
+            normalized = normalized.substring("models/".length());
+        }
+        return normalized;
+    }
+
+    private static String trimTrailingSlash(String value) {
+        String trimmed = value.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     private List<Double> callOpenAi(String text) throws Exception {

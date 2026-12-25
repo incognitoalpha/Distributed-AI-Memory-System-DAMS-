@@ -89,8 +89,9 @@ retrieval:
     ttl-seconds: 60
 
 # HyDE query rewriting configuration
-# provider: auto | local | openai | ollama
-# auto uses OpenAI when enabled+key are set, else Ollama when enabled, else deterministic local HyDE.
+# provider: auto | local | openai | ollama | groq | gemini
+# auto uses OpenAI when enabled+key are set, else Groq when GROQ_API_KEY is set, else
+# Gemini when GEMINI_API_KEY is set, else Ollama when enabled, else deterministic local HyDE.
 hyde:
   provider: ${HYDE_PROVIDER:auto}
   temperature: 0.2
@@ -113,6 +114,20 @@ ollama:
   enabled: ${OLLAMA_ENABLED:false}
   base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
   chat-model: ${OLLAMA_CHAT_MODEL:llama3.2}
+
+# Groq configuration (optional; OpenAI-compatible chat completions used by HyDE)
+# Setting GROQ_API_KEY enables Groq in auto mode; use HYDE_PROVIDER=groq to force it.
+groq:
+  api-key: ${GROQ_API_KEY:}
+  chat-url: ${GROQ_CHAT_URL:https://api.groq.com/openai/v1/chat/completions}
+  chat-model: ${GROQ_CHAT_MODEL:openai/gpt-oss-20b}
+
+# Google Gemini configuration (optional; generateContent used by HyDE)
+# Setting GEMINI_API_KEY enables Gemini in auto mode; use HYDE_PROVIDER=gemini to force it.
+gemini:
+  api-key: ${GEMINI_API_KEY:}
+  base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com/v1beta}
+  chat-model: ${GEMINI_CHAT_MODEL:gemini-2.5-flash}
 
 llm:
   model: ${LLM_MODEL:gpt-4o-mini}

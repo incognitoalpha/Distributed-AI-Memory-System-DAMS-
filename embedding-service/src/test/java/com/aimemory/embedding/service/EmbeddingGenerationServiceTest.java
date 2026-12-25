@@ -1,5 +1,6 @@
 package com.aimemory.embedding.service;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -7,7 +8,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -85,6 +89,67 @@ class EmbeddingGenerationServiceTest {
             assertEquals(1536, result.vector().size());
             assertTrue(result.success());
         });
+    }
+
+    @Test
+    void generateEmbedding_geminiProvider_callsEmbedContentApi() throws Exception {
+        AtomicReference<String> capturedKey = new AtomicReference<>();
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta/models/gemini-embedding-001:embedContent", exchange -> {
+            capturedKey.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+            capturedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = "{\"embedding\":{\"values\":[0.1,0.2,0.3]}}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            ReflectionTestUtils.setField(embeddingService, "embeddingProvider", "gemini");
+            ReflectionTestUtils.setField(embeddingService, "geminiApiKey", "test-gemini-key");
+            ReflectionTestUtils.setField(embeddingService, "geminiBaseUrl",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta");
+            ReflectionTestUtils.setField(embeddingService, "geminiEmbeddingModel",
+                    "models/gemini-embedding-001");
+            ReflectionTestUtils.setField(embeddingService, "geminiTimeoutSeconds", 5);
+
+            EmbeddingGenerationService.EmbeddingResult result =
+                    embeddingService.generateEmbedding("Test text");
+
+            assertEquals(List.of(0.1, 0.2, 0.3), result.vector());
+            assertTrue(result.success());
+            assertEquals("test-gemini-key", capturedKey.get());
+            assertTrue(capturedBody.get().contains("\"model\":\"models/gemini-embedding-001\""));
+            assertTrue(capturedBody.get().contains("\"outputDimensionality\":1536"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void generateEmbedding_geminiProviderWithoutKey_usesLocalEmbedding() {
+        ReflectionTestUtils.setField(embeddingService, "embeddingProvider", "gemini");
+        ReflectionTestUtils.setField(embeddingService, "geminiApiKey", "");
+
+        EmbeddingGenerationService.EmbeddingResult result = embeddingService.generateEmbedding("Test text");
+
+        assertEquals(1536, result.vector().size());
+        assertTrue(result.success());
+    }
+
+    @Test
+    void generateEmbedding_autoProvider_doesNotSelectGeminiWhenKeyIsSet() {
+        ReflectionTestUtils.setField(embeddingService, "embeddingProvider", "auto");
+        ReflectionTestUtils.setField(embeddingService, "geminiApiKey", "test-gemini-key");
+
+        EmbeddingGenerationService.EmbeddingResult first = embeddingService.generateEmbedding("Same text");
+        EmbeddingGenerationService.EmbeddingResult second = embeddingService.generateEmbedding("Same text");
+
+        assertEquals(1536, first.vector().size());
+        assertEquals(first.vector(), second.vector());
     }
 
     @Test

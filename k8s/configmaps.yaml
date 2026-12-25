@@ -46,6 +46,15 @@ data:
   EMBEDDING_MODEL_NAME: "text-embedding-3-small"
   EMBEDDING_MODEL_DIMENSION: "1536"
 
+  # Optional AI provider selection; keys come from aimemory-secrets.
+  # Provider values: auto | local | openai | ollama | groq | gemini
+  LLM_PROVIDER: "auto"
+  HYDE_PROVIDER: "auto"
+  EMBEDDING_PROVIDER: "auto"
+  GROQ_CHAT_MODEL: "openai/gpt-oss-20b"
+  GEMINI_CHAT_MODEL: "gemini-2.5-flash"
+  GEMINI_EMBEDDING_MODEL: "gemini-embedding-001"
+
   # Application settings
   APP_ENV: "production"
   LOG_LEVEL: "INFO"

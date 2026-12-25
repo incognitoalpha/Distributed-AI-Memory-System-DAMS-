@@ -6,7 +6,7 @@
 
 DAMS is a distributed AI memory system that gives agents persistent long-term memory, hybrid semantic/keyword recall, and automated lifecycle management. It bridges transient LLM context windows and durable, tenant-isolated memory storage.
 
-> **Project status:** working end-to-end **local MVP** with a bundled web UI, OpenAPI/Swagger documentation, a Python SDK, real account authentication, local-first AI stages (with optional Ollama/OpenAI providers), batch reindexing, pruning, and semantic summarization persistence. See [Current Limitations](#current-limitations) before exposing it beyond a trusted local/private environment.
+> **Project status:** working end-to-end **local MVP** with a bundled web UI, OpenAPI/Swagger documentation, a Python SDK, real account authentication, local-first AI stages (with optional Ollama/OpenAI/Groq/Gemini providers), batch reindexing, pruning, and semantic summarization persistence. See [Current Limitations](#current-limitations) before exposing it beyond a trusted local/private environment.
 
 ## Key Features
 
@@ -14,7 +14,7 @@ DAMS is a distributed AI memory system that gives agents persistent long-term me
 - **Bundled Web UI**: static single-page app served by the gateway at `/` for auth, memories, retrieval, agent chat, admin users/tenant, GDPR, embedding models/reindex, and pruning actions (no CDN or frontend build step).
 - **API Docs & SDK**: OpenAPI 3.0 specification at `/openapi.yaml`, Swagger UI at `/swagger-ui/index.html`, and a zero-dependency Python SDK under `sdk/python/`.
 - **Hybrid Recall**: dense vector search in Weaviate + BM25 search in OpenSearch, fused with Reciprocal Rank Fusion (RRF), HyDE query rewriting, and hybrid semantic/feature re-ranking.
-- **Local-First AI (with optional providers)**: deterministic local embeddings (lexical + bigrams + character trigrams + curated concepts), local HyDE expansion, hybrid re-ranking, and grounded extractive agent answers with citations work without external credentials. Optional local Ollama or OpenAI providers can be enabled via environment variables.
+- **Local-First AI (with optional providers)**: deterministic local embeddings (lexical + bigrams + character trigrams + curated concepts), local HyDE expansion, hybrid re-ranking, and grounded extractive agent answers with citations work without external credentials. Optional local Ollama or API-key providers (OpenAI, Groq, Google Gemini) can be enabled via environment variables for chat/HyDE; Gemini can also be used explicitly for embeddings. No cloud calls happen unless you configure a provider/key.
 - **Async Write Path**: Kafka events (`memory.ingested`, `memory.versioned`) drive embedding and indexing in Weaviate and OpenSearch.
 - **Agent Orchestration**: agent-service retrieves context from retrieval-service over gRPC, uses the configured LLM provider (or local grounded mode), and publishes extracted memories back to memory-service.
 - **Memory Lifecycle**: ranking-engine updates importance scores and retrieval counters in PostgreSQL; pruning-engine soft-deletes, hard-deletes, and summarizes memories through both scheduled and manual REST triggers. Summarization persists a real `SEMANTIC` memory that re-enters the embedding/indexing pipeline.
@@ -95,9 +95,9 @@ graph TD
 | **Auth Service** | `8081` | Tenant/user persistence, BCrypt credentials, registration/login, refresh-token rotation/revocation, JWT issuance with key IDs, and admin user/tenant management. |
 | **Memory Service** | `8082` | Memory CRUD/listing, versioning, conflict detection, ingestion consumer, and memory event publishing. Owns Flyway migrations (`V1`–`V9`, including auth tables). |
 | **Retrieval Service** | `8083`, gRPC `9090` | Hybrid Weaviate/OpenSearch search, RRF fusion, HyDE query rewrite, hybrid semantic/feature re-ranking, context budgeting, and `memory.retrieved` publishing. |
-| **Embedding Service** | `8084` | Deterministic local hashed embeddings plus optional Ollama/OpenAI providers, embedding API, `memory.ingested`/`memory.versioned` consumer, and batch reindex job. |
+| **Embedding Service** | `8084` | Deterministic local hashed embeddings plus optional Ollama/OpenAI/Gemini providers, embedding API, `memory.ingested`/`memory.versioned` consumer, and batch reindex job. |
 | **Compliance Service** | `8085` | GDPR export/erasure orchestration, audit log persistence, and deletion event publishing. |
-| **Agent Service** | `8086` | Conversation orchestration, gRPC retrieval, provider-selectable responses (`auto`/`local`/`openai`/`ollama`) with citations, and memory extraction events. |
+| **Agent Service** | `8086` | Conversation orchestration, gRPC retrieval, provider-selectable responses (`auto`/`local`/`openai`/`ollama`/`groq`/`gemini`) with citations, and memory extraction events. |
 | **Ranking Engine** | `8087` | Importance scoring and retrieval counter persistence. |
 | **Pruning Engine** | `8088` | Scheduled and manual pruning (soft delete, hard delete), single-memory deletion, cluster summarization with real semantic-memory persistence, and pruning queue entries. |
 
@@ -358,10 +358,10 @@ Common environment variables (defaults in parentheses):
 | `JWT_KEY_ID` | auth-service | Key ID embedded in issued JWTs (`v1`) |
 | `JWT_PREVIOUS_SECRETS` | auth-service, gateway | Comma-separated previous signing secrets accepted during key rotation (empty default) |
 | `JWT_EXPIRY_SECONDS` / `JWT_REFRESH_EXPIRY_SECONDS` | auth-service | Access token TTL (`3600`) and refresh token TTL (`2592000`, 30 days) |
-| `EMBEDDING_PROVIDER` | embedding-service | `auto` (default), `local`, `ollama`, or `openai` |
+| `EMBEDDING_PROVIDER` | embedding-service | `auto` (default), `local`, `ollama`, `openai`, or `gemini` (Gemini embeddings require explicit `EMBEDDING_PROVIDER=gemini`) |
 | `EMBEDDING_MODEL_NAME` / `EMBEDDING_MODEL_VERSION` / `EMBEDDING_MODEL_DIMENSION` | embedding-service, pruning-engine | Model metadata (`text-embedding-3-small`, `v1`, `1536`) |
-| `HYDE_PROVIDER` | retrieval-service | `auto` (default), `local`, `openai`, or `ollama` |
-| `LLM_PROVIDER` | agent-service | `auto` (default), `local`, `openai`, or `ollama` |
+| `HYDE_PROVIDER` | retrieval-service | `auto` (default), `local`, `openai`, `ollama`, `groq`, or `gemini` |
+| `LLM_PROVIDER` | agent-service | `auto` (default), `local`, `openai`, `ollama`, `groq`, or `gemini` |
 | `OLLAMA_ENABLED` | embedding, retrieval, agent services | `true` to allow local Ollama calls (`false` default) |
 | `OLLAMA_BASE_URL` | embedding, retrieval, agent services | Ollama base URL (`http://localhost:11434`) |
 | `OLLAMA_EMBEDDING_MODEL` / `OLLAMA_CHAT_MODEL` | embedding-service / retrieval, agent services | Ollama model names (`OLLAMA_EMBEDDING_MODEL` empty by default; `OLLAMA_CHAT_MODEL` `llama3.2`) |
@@ -370,15 +370,40 @@ Common environment variables (defaults in parentheses):
 | `LLM_ENABLED` | agent-service | Alias for enabling OpenAI chat when `OPENAI_API_ENABLED` is unset (`false` default) |
 | `OPENAI_API_KEY` | embedding, retrieval, agent services | Optional OpenAI API key |
 | `OPENAI_API_URL` | embedding, retrieval, agent services | Override OpenAI endpoint URL |
+| `GROQ_API_KEY` | retrieval, agent services | Optional Groq API key; setting it enables Groq for chat/HyDE in `auto` mode |
+| `GROQ_CHAT_URL` / `GROQ_CHAT_MODEL` | retrieval, agent services | Groq OpenAI-compatible chat endpoint and model (`https://api.groq.com/openai/v1/chat/completions`, `openai/gpt-oss-20b`) |
+| `GEMINI_API_KEY` | embedding, retrieval, agent services | Optional Google Gemini API key; setting it enables Gemini for chat/HyDE in `auto` mode (embeddings only when `EMBEDDING_PROVIDER=gemini`) |
+| `GEMINI_BASE_URL` / `GEMINI_CHAT_MODEL` | embedding, retrieval, agent services | Gemini API base (`https://generativelanguage.googleapis.com/v1beta`) and chat model (`gemini-2.5-flash`) |
+| `GEMINI_EMBEDDING_MODEL` / `GEMINI_TIMEOUT_SECONDS` | embedding-service | Gemini embedding model (`gemini-embedding-001`) and timeout (`30`) |
 | `LLM_MODEL` / `LLM_TEMPERATURE` / `LLM_TIMEOUT_SECONDS` | agent-service (and retrieval HyDE model) | Chat model (`gpt-4o-mini`), temperature (`0.7`), timeout (`30`) |
 | `REINDEX_CHUNK_SIZE` | embedding-service | Reindex paging chunk size (`500`) |
 
 **Provider selection (no cloud usage by default):**
 
-- Embeddings: `auto` chooses OpenAI only when `OPENAI_API_ENABLED=true` and a key is set, else Ollama when `OLLAMA_ENABLED=true`, else the deterministic local provider. The local provider hashes normalized content terms, bigrams, character trigrams, and curated concepts into a fixed-size L2-normalized vector. It is deterministic and offline, but it is lexical/feature-based rather than a neural semantic embedding.
-- HyDE query rewrite: `auto` uses OpenAI when enabled+keyed, else Ollama when enabled, else local template/term expansion.
-- Agent answers: `auto` uses OpenAI when enabled+keyed, else Ollama when enabled, else a deterministic grounded local answer composed from retrieved memories with `[n]` citations and memory IDs.
-- `POST /api/v1/embedding-models/switch` only changes the active in-memory model metadata used by the deterministic/configured provider; to use a different Ollama/OpenAI model configure the corresponding model env vars and reindex.
+- Embeddings: `auto` chooses OpenAI only when `OPENAI_API_ENABLED=true` and a key is set, else Ollama when `OLLAMA_ENABLED=true`, else the deterministic local provider. `EMBEDDING_PROVIDER=gemini` with `GEMINI_API_KEY` uses Gemini `embedContent` (explicit only, so setting a Gemini key for chat does not silently change embeddings). Groq has no embeddings API. The local provider hashes normalized content terms, bigrams, character trigrams, and curated concepts into a fixed-size L2-normalized vector. It is deterministic and offline, but it is lexical/feature-based rather than a neural semantic embedding.
+- HyDE query rewrite: `auto` uses OpenAI when enabled+keyed, else Groq when `GROQ_API_KEY` is set, else Gemini when `GEMINI_API_KEY` is set, else Ollama when enabled, else local template/term expansion.
+- Agent answers: `auto` uses OpenAI when enabled+keyed, else Groq when `GROQ_API_KEY` is set, else Gemini when `GEMINI_API_KEY` is set, else Ollama when enabled, else a deterministic grounded local answer composed from retrieved memories with `[n]` citations and memory IDs.
+- If a configured remote provider fails (HTTP error, timeout, missing key), chat/HyDE fall back to the deterministic local path and embeddings fall back to local hashing.
+- `POST /api/v1/embedding-models/switch` only changes the active in-memory model metadata used by the deterministic/configured provider; to use a different Ollama/OpenAI/Gemini model configure the corresponding model env vars and reindex.
+- Pass API keys only through environment variables or a secret manager. Keys are never written to config files or logs in this repository; do not commit them.
+
+Example (PowerShell) enabling Groq for chat/HyDE while keeping local embeddings:
+
+```powershell
+$env:GROQ_API_KEY = "<your-groq-key>"
+$env:LLM_PROVIDER = "groq"   # or leave "auto" to pick Groq when the key is set
+$env:HYDE_PROVIDER = "groq"
+```
+
+Example enabling Gemini for chat/HyDE and explicitly for embeddings (reindex after changing the embedding provider/model):
+
+```powershell
+$env:GEMINI_API_KEY = "<your-gemini-key>"
+$env:LLM_PROVIDER = "gemini"
+$env:HYDE_PROVIDER = "gemini"
+$env:EMBEDDING_PROVIDER = "gemini"
+$env:EMBEDDING_MODEL_NAME = "gemini-embedding-001"
+```
 
 ## Security & Compliance
 
@@ -396,7 +421,7 @@ Common environment variables (defaults in parentheses):
 
 ## Current Limitations
 
-- **Local-first AI stages**: without Ollama or OpenAI enabled, embeddings are deterministic lexical/feature hashed vectors (not neural semantic embeddings), HyDE is a local template expansion, re-ranking combines hashed-similarity and lexical features (not a cross-encoder), and the agent returns extractive grounded answers with citations rather than generated prose. Enable Ollama locally or OpenAI for higher-quality semantic behavior; verify provider quality for your data.
+- **Local-first AI stages**: without a configured provider, embeddings are deterministic lexical/feature hashed vectors (not neural semantic embeddings), HyDE is a local template expansion, re-ranking combines hashed-similarity and lexical features (not a cross-encoder), and the agent returns extractive grounded answers with citations rather than generated prose. Enable Ollama locally or an API-key provider (OpenAI, Groq, Gemini) for higher-quality semantic behavior; cloud providers require outbound network access and provider accounts/quotas, and their output quality/limits should be verified for your data. Groq is chat/HyDE only (no embeddings API). Gemini embeddings require `EMBEDDING_PROVIDER=gemini` and a reindex when switching embedding models/providers.
 - **Local deployment shape**: `docker-compose.yml` runs infrastructure only; application services are started via Gradle/JARs. Kubernetes manifests exist but have not been deployed/tested end-to-end in a cluster.
 - **Personal scale target**: suitable for a few agents (for example 4-5 agents) on one machine (16 GB RAM recommended). It is not hardened for production HA, multi-node failover, or internet-facing multi-tenant use.
 - **Key rotation transport**: rotation propagates shared secrets via configuration (`JWT_PREVIOUS_SECRETS`), not a JWKS endpoint; coordinate secret changes across auth-service and gateway.

@@ -34,8 +34,9 @@ management:
         include: health,info,metrics,prometheus
 
 # LLM configuration
-# provider: auto | local | openai | ollama
-# auto chooses openai when enabled+key are set, else ollama when enabled, else local.
+# provider: auto | local | openai | ollama | groq | gemini
+# auto chooses openai when enabled+key are set, else groq when GROQ_API_KEY is set,
+# else gemini when GEMINI_API_KEY is set, else ollama when enabled, else local.
 llm:
   provider: ${LLM_PROVIDER:auto}
   model: ${LLM_MODEL:gpt-4o-mini}
@@ -57,6 +58,20 @@ ollama:
   enabled: ${OLLAMA_ENABLED:false}
   base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
   chat-model: ${OLLAMA_CHAT_MODEL:llama3.2}
+
+# Groq chat configuration (optional; OpenAI-compatible chat completions API).
+# Setting GROQ_API_KEY enables Groq in auto mode; use LLM_PROVIDER=groq to force it.
+groq:
+  api-key: ${GROQ_API_KEY:}
+  chat-url: ${GROQ_CHAT_URL:https://api.groq.com/openai/v1/chat/completions}
+  chat-model: ${GROQ_CHAT_MODEL:openai/gpt-oss-20b}
+
+# Google Gemini chat configuration (optional; Generative Language API).
+# Setting GEMINI_API_KEY enables Gemini in auto mode; use LLM_PROVIDER=gemini to force it.
+gemini:
+  api-key: ${GEMINI_API_KEY:}
+  base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com/v1beta}
+  chat-model: ${GEMINI_CHAT_MODEL:gemini-2.5-flash}
 
 # Token budget configuration
 token:

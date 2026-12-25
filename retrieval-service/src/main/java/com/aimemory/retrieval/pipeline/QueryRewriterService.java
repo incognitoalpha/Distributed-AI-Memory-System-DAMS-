@@ -24,10 +24,10 @@ import java.util.Map;
  * Generates a hypothetical memory document to improve embedding quality.
  *
  * <p>Provider selection via {@code hyde.provider} ({@code auto}, {@code local},
- * {@code openai}, {@code ollama}): when an OpenAI or Ollama chat provider is enabled
- * the hypothetical document is written by the LLM; otherwise (the default) a
- * deterministic local document is expanded with query normalization, related terms
- * and concept aliases from {@link TextAnalysis} so offline retrieval still benefits
+ * {@code openai}, {@code ollama}, {@code groq}, {@code gemini}): when a configured chat
+ * provider is available the hypothetical document is written by the LLM; otherwise (the
+ * default) a deterministic local document is expanded with query normalization, related
+ * terms and concept aliases from {@link TextAnalysis} so offline retrieval still benefits
  * from synonym and concept matching.</p>
  *
  * @author agent
@@ -72,6 +72,12 @@ public class QueryRewriterService {
     private final String ollamaBaseUrl;
     private final String ollamaChatModel;
     private final String llmModel;
+    private final String groqApiKey;
+    private final String groqChatUrl;
+    private final String groqChatModel;
+    private final String geminiApiKey;
+    private final String geminiBaseUrl;
+    private final String geminiChatModel;
     private final double temperature;
     private final int timeoutSeconds;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -84,7 +90,9 @@ public class QueryRewriterService {
      */
     public QueryRewriterService() {
         this("local", false, "", "https://api.openai.com/v1/chat/completions",
-                false, "http://localhost:11434", "llama3.2", "gpt-4o-mini", 0.2, 20);
+                false, "http://localhost:11434", "llama3.2", "gpt-4o-mini", 0.2, 20,
+                "", "https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-20b",
+                "", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash");
     }
 
     @Autowired
@@ -98,7 +106,13 @@ public class QueryRewriterService {
             @Value("${ollama.chat-model:llama3.2}") String ollamaChatModel,
             @Value("${llm.model:gpt-4o-mini}") String llmModel,
             @Value("${hyde.temperature:0.2}") double temperature,
-            @Value("${hyde.timeout-seconds:20}") int timeoutSeconds) {
+            @Value("${hyde.timeout-seconds:20}") int timeoutSeconds,
+            @Value("${groq.api-key:${GROQ_API_KEY:}}") String groqApiKey,
+            @Value("${groq.chat-url:https://api.groq.com/openai/v1/chat/completions}") String groqChatUrl,
+            @Value("${groq.chat-model:openai/gpt-oss-20b}") String groqChatModel,
+            @Value("${gemini.api-key:${GEMINI_API_KEY:}}") String geminiApiKey,
+            @Value("${gemini.base-url:https://generativelanguage.googleapis.com/v1beta}") String geminiBaseUrl,
+            @Value("${gemini.chat-model:gemini-2.5-flash}") String geminiChatModel) {
         this.provider = provider != null ? provider.trim().toLowerCase(Locale.ROOT) : "auto";
         this.openaiEnabled = openaiEnabled;
         this.openaiApiKey = openaiApiKey != null ? openaiApiKey.trim() : "";
@@ -108,6 +122,16 @@ public class QueryRewriterService {
         this.ollamaChatModel = ollamaChatModel != null && !ollamaChatModel.isBlank()
                 ? ollamaChatModel.trim() : "llama3.2";
         this.llmModel = llmModel != null && !llmModel.isBlank() ? llmModel.trim() : "gpt-4o-mini";
+        this.groqApiKey = groqApiKey != null ? groqApiKey.trim() : "";
+        this.groqChatUrl = groqChatUrl != null && !groqChatUrl.isBlank()
+                ? groqChatUrl.trim() : "https://api.groq.com/openai/v1/chat/completions";
+        this.groqChatModel = groqChatModel != null && !groqChatModel.isBlank()
+                ? groqChatModel.trim() : "openai/gpt-oss-20b";
+        this.geminiApiKey = geminiApiKey != null ? geminiApiKey.trim() : "";
+        this.geminiBaseUrl = geminiBaseUrl != null && !geminiBaseUrl.isBlank()
+                ? geminiBaseUrl.trim() : "https://generativelanguage.googleapis.com/v1beta";
+        this.geminiChatModel = geminiChatModel != null && !geminiChatModel.isBlank()
+                ? geminiChatModel.trim() : "gemini-2.5-flash";
         this.temperature = temperature;
         this.timeoutSeconds = Math.max(1, timeoutSeconds);
     }
@@ -185,6 +209,22 @@ public class QueryRewriterService {
                 return null;
             }
         }
+        if ("groq".equals(resolved)) {
+            try {
+                return callGroq(query);
+            } catch (Exception e) {
+                log.warn("Groq HyDE generation failed, using deterministic local HyDE: {}", e.getMessage());
+                return null;
+            }
+        }
+        if ("gemini".equals(resolved)) {
+            try {
+                return callGemini(query);
+            } catch (Exception e) {
+                log.warn("Gemini HyDE generation failed, using deterministic local HyDE: {}", e.getMessage());
+                return null;
+            }
+        }
         return null;
     }
 
@@ -198,8 +238,21 @@ public class QueryRewriterService {
         if ("ollama".equals(provider)) {
             return ollamaEnabled ? "ollama" : "local";
         }
+        if ("groq".equals(provider)) {
+            return groqApiKey.isBlank() ? "local" : "groq";
+        }
+        if ("gemini".equals(provider)) {
+            return geminiApiKey.isBlank() ? "local" : "gemini";
+        }
+        // auto: opt-in by setting keys/flags, otherwise deterministic local HyDE.
         if (openaiEnabled && !openaiApiKey.isBlank()) {
             return "openai";
+        }
+        if (!groqApiKey.isBlank()) {
+            return "groq";
+        }
+        if (!geminiApiKey.isBlank()) {
+            return "gemini";
         }
         if (ollamaEnabled) {
             return "ollama";
@@ -208,28 +261,105 @@ public class QueryRewriterService {
     }
 
     private String callOpenAi(String query) throws Exception {
+        return callOpenAiCompatibleChat(
+                openaiApiUrl, openaiApiKey, llmModel, query, "OpenAI");
+    }
+
+    private String callGroq(String query) throws Exception {
+        return callOpenAiCompatibleChat(
+                groqChatUrl, groqApiKey, groqChatModel, query, "Groq");
+    }
+
+    private String callOpenAiCompatibleChat(
+            String url, String apiKey, String model, String query, String providerName) throws Exception {
         String body = objectMapper.writeValueAsString(Map.of(
-                "model", llmModel,
+                "model", model,
                 "temperature", temperature,
                 "messages", List.of(
                         Map.of("role", "system", "content",
                                 "You write concise hypothetical personal memory notes for semantic retrieval."),
                         Map.of("role", "user", "content", String.format(HYDE_PROMPT_TEMPLATE, query)))
         ));
-        HttpRequest request = HttpRequest.newBuilder(URI.create(openaiApiUrl))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(timeoutSeconds))
-                .header("Authorization", "Bearer " + openaiApiKey)
+                .header("Authorization", "Bearer " + apiKey)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IllegalStateException("OpenAI HyDE request failed with status "
+            throw new IllegalStateException(providerName + " HyDE request failed with status "
                     + response.statusCode());
         }
         JsonNode root = objectMapper.readTree(response.body());
         String content = root.path("choices").path(0).path("message").path("content").asText("");
-        return content.trim();
+        String trimmed = content.trim();
+        if (!trimmed.isEmpty()) {
+            log.debug("{} HyDE generation succeeded with model {}", providerName, model);
+        }
+        return trimmed;
+    }
+
+    private String callGemini(String query) throws Exception {
+        String model = normalizeModelName(geminiChatModel);
+        String baseUrl = trimTrailingSlash(geminiBaseUrl);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("systemInstruction", Map.of(
+                "parts", List.of(Map.of("text",
+                        "You write concise hypothetical personal memory notes for semantic retrieval."))));
+        payload.put("contents", List.of(Map.of(
+                "role", "user",
+                "parts", List.of(Map.of("text", String.format(HYDE_PROMPT_TEMPLATE, query))))));
+        payload.put("generationConfig", Map.of("temperature", temperature));
+
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create(baseUrl + "/models/" + model + ":generateContent"))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
+                .header("x-goog-api-key", geminiApiKey)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("Gemini HyDE request failed with status "
+                    + response.statusCode());
+        }
+        JsonNode root = objectMapper.readTree(response.body());
+        JsonNode parts = root.path("candidates").path(0).path("content").path("parts");
+        StringBuilder text = new StringBuilder();
+        for (JsonNode part : parts) {
+            if (part.path("thought").asBoolean(false)) {
+                continue;
+            }
+            String piece = part.path("text").asText("");
+            if (!piece.isBlank()) {
+                if (text.length() > 0) {
+                    text.append('\n');
+                }
+                text.append(piece);
+            }
+        }
+        String trimmed = text.toString().trim();
+        if (!trimmed.isEmpty()) {
+            log.debug("Gemini HyDE generation succeeded with model {}", model);
+        }
+        return trimmed;
+    }
+
+    private static String normalizeModelName(String model) {
+        String normalized = model.trim();
+        while (normalized.startsWith("models/")) {
+            normalized = normalized.substring("models/".length());
+        }
+        return normalized;
+    }
+
+    private static String trimTrailingSlash(String value) {
+        String trimmed = value.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     private String callOllama(String query) throws Exception {

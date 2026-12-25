@@ -46,7 +46,11 @@ management:
         include: health,info,metrics,prometheus
 
 # Embedding configuration
-# provider: auto | local | ollama | openai (auto uses openai when enabled, else ollama when enabled, else local)
+# provider: auto | local | ollama | openai | gemini
+# auto uses openai when enabled, else ollama when enabled, else local.
+# gemini is explicit-only (EMBEDDING_PROVIDER=gemini) so setting GEMINI_API_KEY for
+# chat/HyDE does not silently change the embedding space; reindex after switching.
+# Groq does not offer an embeddings API and is not an embedding provider.
 embedding:
   provider: ${EMBEDDING_PROVIDER:auto}
   model:
@@ -70,6 +74,15 @@ openai:
     enabled: ${OPENAI_API_ENABLED:false}
     key: ${OPENAI_API_KEY:}
     url: ${OPENAI_API_URL:https://api.openai.com/v1/embeddings}
+
+# Google Gemini embeddings (optional; explicit EMBEDDING_PROVIDER=gemini only).
+# Uses embedContent with outputDimensionality matching embedding.model.dimension.
+# Example: EMBEDDING_PROVIDER=gemini GEMINI_API_KEY=... EMBEDDING_MODEL_NAME=gemini-embedding-001
+gemini:
+  api-key: ${GEMINI_API_KEY:}
+  base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com/v1beta}
+  embedding-model: ${GEMINI_EMBEDDING_MODEL:gemini-embedding-001}
+  timeout-seconds: ${GEMINI_TIMEOUT_SECONDS:30}
 
 # Reindex configuration
 reindex:

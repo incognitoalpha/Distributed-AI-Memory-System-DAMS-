@@ -2,17 +2,22 @@ package com.aimemory.agent.service;
 
 import com.aimemory.agent.client.RetrievalServiceGrpcClient;
 import com.aimemory.agent.client.RetrievalServiceGrpcClient.RetrievedMemory;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -200,6 +205,134 @@ class AgentOrchestrationServiceTest {
         List<String> fallback = orchestrationService.extractMemoryCandidates("Just checking in on you");
         assertEquals(List.of("Just checking in on you"), fallback);
         assertTrue(orchestrationService.extractMemoryCandidates("   ").isEmpty());
+    }
+
+    @Test
+    void processMessage_groqProvider_returnsGeneratedAnswer() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
+        List<RetrievedMemory> memories = List.of(
+                new RetrievedMemory(UUID.randomUUID(),
+                        "The user lives in Seattle and prefers tea.", 0.9, "EPISODIC", 0.8));
+        when(retrievalClient.retrieveMemories(anyString(), any(), any(), anyInt()))
+                .thenReturn(memories);
+        when(contextBuilder.buildPrompt(anyString(), any())).thenReturn("grounded prompt");
+
+        AtomicReference<String> capturedAuth = new AtomicReference<>();
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/openai/v1/chat/completions", exchange -> {
+            capturedAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            capturedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = ("{\"choices\":[{\"message\":{\"content\":"
+                    + "\"Groq answer citing [1].\"}}]}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            ReflectionTestUtils.setField(orchestrationService, "llmProvider", "auto");
+            ReflectionTestUtils.setField(orchestrationService, "groqApiKey", "test-groq-key");
+            ReflectionTestUtils.setField(orchestrationService, "groqChatUrl",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/openai/v1/chat/completions");
+            ReflectionTestUtils.setField(orchestrationService, "groqChatModel", "openai/gpt-oss-20b");
+            ReflectionTestUtils.setField(orchestrationService, "llmTemperature", 0.2);
+
+            AgentOrchestrationService.AgentResponse response = orchestrationService.processMessage(
+                    "What do I like to drink?", tenantId, userId, conversationId);
+
+            assertFalse(response.error());
+            assertEquals("Groq answer citing [1].", response.response());
+            assertEquals("Bearer test-groq-key", capturedAuth.get());
+            assertTrue(capturedBody.get().contains("\"model\":\"openai/gpt-oss-20b\""));
+            assertTrue(capturedBody.get().contains("grounded prompt"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void processMessage_geminiProvider_usesGenerateContentAndSkipsThoughtParts() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
+        List<RetrievedMemory> memories = List.of(
+                new RetrievedMemory(UUID.randomUUID(), "The user prefers tea.", 0.8, "EPISODIC", 0.7));
+        when(retrievalClient.retrieveMemories(anyString(), any(), any(), anyInt()))
+                .thenReturn(memories);
+        when(contextBuilder.buildPrompt(anyString(), any())).thenReturn("grounded prompt");
+
+        AtomicReference<String> capturedKey = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta/models/gemini-2.5-flash:generateContent", exchange -> {
+            capturedKey.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+            byte[] response = ("{\"candidates\":[{\"content\":{\"parts\":["
+                    + "{\"thought\":true,\"text\":\"private reasoning\"},"
+                    + "{\"text\":\"Gemini answer citing [1].\"}]}}]}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            ReflectionTestUtils.setField(orchestrationService, "llmProvider", "gemini");
+            ReflectionTestUtils.setField(orchestrationService, "geminiApiKey", "test-gemini-key");
+            ReflectionTestUtils.setField(orchestrationService, "geminiBaseUrl",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta");
+            ReflectionTestUtils.setField(orchestrationService, "geminiChatModel", "models/gemini-2.5-flash");
+            ReflectionTestUtils.setField(orchestrationService, "llmTemperature", 0.2);
+
+            AgentOrchestrationService.AgentResponse response = orchestrationService.processMessage(
+                    "What do I like to drink?", tenantId, userId, conversationId);
+
+            assertFalse(response.error());
+            assertEquals("Gemini answer citing [1].", response.response());
+            assertEquals("test-gemini-key", capturedKey.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void processMessage_groqFailure_fallsBackToLocalGroundedResponse() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
+        UUID memoryId = UUID.randomUUID();
+        List<RetrievedMemory> memories = List.of(
+                new RetrievedMemory(memoryId, "The user lives in Seattle.", 0.9, "EPISODIC", 0.8));
+        when(retrievalClient.retrieveMemories(anyString(), any(), any(), anyInt()))
+                .thenReturn(memories);
+        when(contextBuilder.buildPrompt(anyString(), any())).thenReturn("grounded prompt");
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", exchange -> {
+            byte[] response = "{\"error\":\"rate limited\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(429, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            ReflectionTestUtils.setField(orchestrationService, "llmProvider", "groq");
+            ReflectionTestUtils.setField(orchestrationService, "groqApiKey", "test-groq-key");
+            ReflectionTestUtils.setField(orchestrationService, "groqChatUrl",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/chat/completions");
+
+            AgentOrchestrationService.AgentResponse response = orchestrationService.processMessage(
+                    "Where do I live?", tenantId, userId, conversationId);
+
+            assertFalse(response.error());
+            assertTrue(response.response().contains("Local grounded mode"));
+            assertTrue(response.response().contains("[1]"));
+            assertTrue(response.response().contains(memoryId.toString()));
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

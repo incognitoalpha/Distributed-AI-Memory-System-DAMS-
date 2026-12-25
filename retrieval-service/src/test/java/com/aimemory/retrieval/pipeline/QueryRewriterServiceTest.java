@@ -1,9 +1,14 @@
 package com.aimemory.retrieval.pipeline;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -106,5 +111,119 @@ class QueryRewriterServiceTest {
     void generateHypotheticalDocument_rejects_blank_query() {
         assertThrows(IllegalArgumentException.class,
                 () -> queryRewriterService.generateHypotheticalDocument("   "));
+    }
+
+    @Test
+    void generateHypotheticalDocument_groqProvider_usesOpenAiCompatibleApi() throws Exception {
+        AtomicReference<String> capturedAuth = new AtomicReference<>();
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/openai/v1/chat/completions", exchange -> {
+            capturedAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            capturedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] response = ("{\"choices\":[{\"message\":{\"content\":"
+                    + "\"The user lives in Seattle and prefers tea over coffee.\"}}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            QueryRewriterService groqService = new QueryRewriterService(
+                    "groq", false, "", "https://api.openai.com/v1/chat/completions",
+                    false, "http://localhost:11434", "llama3.2", "gpt-4o-mini", 0.2, 5,
+                    "test-groq-key",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/openai/v1/chat/completions",
+                    "openai/gpt-oss-20b",
+                    "", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash");
+
+            String hyde = groqService.generateHypotheticalDocument("Where do I live?");
+
+            assertEquals("The user lives in Seattle and prefers tea over coffee.", hyde);
+            assertEquals("Bearer test-groq-key", capturedAuth.get());
+            assertTrue(capturedBody.get().contains("\"model\":\"openai/gpt-oss-20b\""));
+            assertTrue(capturedBody.get().contains("Where do I live?"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void generateHypotheticalDocument_geminiProvider_usesGenerateContentAndSkipsThoughtParts()
+            throws Exception {
+        AtomicReference<String> capturedKey = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta/models/gemini-2.5-flash:generateContent", exchange -> {
+            capturedKey.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+            byte[] response = ("{\"candidates\":[{\"content\":{\"parts\":["
+                    + "{\"thought\":true,\"text\":\"private reasoning\"},"
+                    + "{\"text\":\"The user lives in Seattle and prefers tea.\"}]}}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            QueryRewriterService geminiService = new QueryRewriterService(
+                    "gemini", false, "", "https://api.openai.com/v1/chat/completions",
+                    false, "http://localhost:11434", "llama3.2", "gpt-4o-mini", 0.2, 5,
+                    "", "https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-20b",
+                    "test-gemini-key",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta",
+                    "models/gemini-2.5-flash");
+
+            String hyde = geminiService.generateHypotheticalDocument("Where do I live?");
+
+            assertEquals("The user lives in Seattle and prefers tea.", hyde);
+            assertEquals("test-gemini-key", capturedKey.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void generateHypotheticalDocument_groqFailure_fallsBackToLocalHyde() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", exchange -> {
+            byte[] response = "{\"error\":\"unauthorized\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(401, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            QueryRewriterService groqService = new QueryRewriterService(
+                    "groq", false, "", "https://api.openai.com/v1/chat/completions",
+                    false, "http://localhost:11434", "llama3.2", "gpt-4o-mini", 0.2, 5,
+                    "bad-key",
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/chat/completions",
+                    "openai/gpt-oss-20b",
+                    "", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash");
+
+            String hyde = groqService.generateHypotheticalDocument("Where do I live?");
+
+            assertTrue(hyde.contains("Where do I live?"));
+            assertTrue(hyde.toLowerCase().contains("related terms"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void generateHypotheticalDocument_geminiWithoutKey_fallsBackToLocalHyde() {
+        QueryRewriterService geminiService = new QueryRewriterService(
+                "gemini", false, "", "https://api.openai.com/v1/chat/completions",
+                false, "http://localhost:11434", "llama3.2", "gpt-4o-mini", 0.2, 5,
+                "", "https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-20b",
+                "", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash");
+
+        String hyde = geminiService.generateHypotheticalDocument("Where do I live?");
+
+        assertTrue(hyde.contains("Where do I live?"));
+        assertTrue(hyde.toLowerCase().contains("related terms"));
     }
 }

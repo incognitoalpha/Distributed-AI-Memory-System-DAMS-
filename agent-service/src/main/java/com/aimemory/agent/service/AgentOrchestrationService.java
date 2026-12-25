@@ -30,13 +30,17 @@ import java.util.UUID;
  * Receives user message -> retrieves memories -> builds context -> calls LLM -> returns response.
  *
  * <p>Response provider selection via {@code llm.provider} ({@code auto}, {@code local},
- * {@code openai}, {@code ollama}):</p>
+ * {@code openai}, {@code ollama}, {@code groq}, {@code gemini}):</p>
  * <ul>
  *   <li>{@code openai}: OpenAI-compatible chat completions when {@code openai.api.enabled=true}
  *       (or explicitly selected) and an API key is configured.</li>
  *   <li>{@code ollama}: local Ollama chat model when {@code ollama.enabled=true}.</li>
- *   <li>{@code local} (default in {@code auto} mode): deterministic answer grounded in the
- *       retrieved memories with numbered citations and matched snippets.</li>
+ *   <li>{@code groq}: Groq OpenAI-compatible chat completions when {@code GROQ_API_KEY}
+ *       is configured.</li>
+ *   <li>{@code gemini}: Google Gemini {@code generateContent} when {@code GEMINI_API_KEY}
+ *       is configured.</li>
+ *   <li>{@code local} (default in {@code auto} mode without keys/flags): deterministic answer
+ *       grounded in the retrieved memories with numbered citations and matched snippets.</li>
  * </ul>
  * <p>Remote provider failures automatically fall back to the deterministic grounded response.</p>
  *
@@ -83,6 +87,24 @@ public class AgentOrchestrationService {
     @Value("${ollama.chat-model:llama3.2}")
     private String ollamaChatModel;
 
+    @Value("${groq.api-key:${GROQ_API_KEY:}}")
+    private String groqApiKey;
+
+    @Value("${groq.chat-url:https://api.groq.com/openai/v1/chat/completions}")
+    private String groqChatUrl;
+
+    @Value("${groq.chat-model:openai/gpt-oss-20b}")
+    private String groqChatModel;
+
+    @Value("${gemini.api-key:${GEMINI_API_KEY:}}")
+    private String geminiApiKey;
+
+    @Value("${gemini.base-url:https://generativelanguage.googleapis.com/v1beta}")
+    private String geminiBaseUrl;
+
+    @Value("${gemini.chat-model:gemini-2.5-flash}")
+    private String geminiChatModel;
+
     private final RetrievalServiceGrpcClient retrievalClient;
     private final ContextBuilderService contextBuilder;
     private final KafkaTemplate<String, Map<String, Object>> kafkaTemplate;
@@ -107,6 +129,12 @@ public class AgentOrchestrationService {
         this.llmTimeoutSeconds = 30;
         this.ollamaChatModel = "llama3.2";
         this.ollamaBaseUrl = "http://localhost:11434";
+        this.groqApiKey = "";
+        this.groqChatUrl = "https://api.groq.com/openai/v1/chat/completions";
+        this.groqChatModel = "openai/gpt-oss-20b";
+        this.geminiApiKey = "";
+        this.geminiBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
+        this.geminiChatModel = "gemini-2.5-flash";
     }
 
     /**
@@ -169,6 +197,18 @@ public class AgentOrchestrationService {
             } catch (Exception e) {
                 log.error("Ollama call failed, falling back to local grounded response: {}", e.getMessage());
             }
+        } else if ("groq".equals(provider)) {
+            try {
+                return callGroq(prompt);
+            } catch (Exception e) {
+                log.error("Groq call failed, falling back to local grounded response: {}", e.getMessage());
+            }
+        } else if ("gemini".equals(provider)) {
+            try {
+                return callGemini(prompt);
+            } catch (Exception e) {
+                log.error("Gemini call failed, falling back to local grounded response: {}", e.getMessage());
+            }
         }
         return buildLocalResponse(message, memories);
     }
@@ -179,14 +219,26 @@ public class AgentOrchestrationService {
             return "local";
         }
         if ("openai".equals(configured)) {
-            return openaiApiKey != null && !openaiApiKey.isBlank() ? "openai" : "local";
+            return hasText(openaiApiKey) ? "openai" : "local";
         }
         if ("ollama".equals(configured)) {
             return ollamaEnabled ? "ollama" : "local";
         }
-        // auto
-        if (llmEnabled && openaiApiKey != null && !openaiApiKey.isBlank()) {
+        if ("groq".equals(configured)) {
+            return hasText(groqApiKey) ? "groq" : "local";
+        }
+        if ("gemini".equals(configured)) {
+            return hasText(geminiApiKey) ? "gemini" : "local";
+        }
+        // auto: opt-in by setting keys/flags, otherwise deterministic local mode.
+        if (llmEnabled && hasText(openaiApiKey)) {
             return "openai";
+        }
+        if (hasText(groqApiKey)) {
+            return "groq";
+        }
+        if (hasText(geminiApiKey)) {
+            return "gemini";
         }
         if (ollamaEnabled) {
             return "ollama";
@@ -195,28 +247,109 @@ public class AgentOrchestrationService {
     }
 
     private String callOpenAi(String prompt) throws Exception {
+        return callOpenAiCompatibleChat(
+                openaiApiUrl, openaiApiKey,
+                llmModel != null ? llmModel : "gpt-4o-mini",
+                prompt, "OpenAI");
+    }
+
+    private String callGroq(String prompt) throws Exception {
+        return callOpenAiCompatibleChat(
+                groqChatUrl, groqApiKey,
+                groqChatModel != null && !groqChatModel.isBlank() ? groqChatModel : "openai/gpt-oss-20b",
+                prompt, "Groq");
+    }
+
+    private String callOpenAiCompatibleChat(
+            String url, String apiKey, String model, String prompt, String providerName) throws Exception {
         String body = objectMapper.writeValueAsString(Map.of(
-                "model", llmModel != null ? llmModel : "gpt-4o-mini",
+                "model", model,
                 "temperature", llmTemperature,
                 "messages", List.of(Map.of("role", "user", "content", prompt))
         ));
-        HttpRequest request = HttpRequest.newBuilder(URI.create(openaiApiUrl))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(llmTimeoutSeconds > 0 ? llmTimeoutSeconds : 30))
-                .header("Authorization", "Bearer " + openaiApiKey)
+                .header("Authorization", "Bearer " + apiKey)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IllegalStateException("OpenAI chat request failed with status "
+            throw new IllegalStateException(providerName + " chat request failed with status "
                     + response.statusCode() + ": " + response.body());
         }
         JsonNode root = objectMapper.readTree(response.body());
         JsonNode content = root.path("choices").path(0).path("message").path("content");
         if (content.isMissingNode() || content.asText().isBlank()) {
-            throw new IllegalStateException("OpenAI response did not contain a message");
+            throw new IllegalStateException(providerName + " response did not contain a message");
         }
+        log.debug("{} chat completion succeeded with model {}", providerName, model);
         return content.asText();
+    }
+
+    private String callGemini(String prompt) throws Exception {
+        String model = normalizeModelName(geminiChatModel != null && !geminiChatModel.isBlank()
+                ? geminiChatModel : "gemini-2.5-flash");
+        String baseUrl = trimTrailingSlash(geminiBaseUrl != null && !geminiBaseUrl.isBlank()
+                ? geminiBaseUrl : "https://generativelanguage.googleapis.com/v1beta");
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("contents", List.of(Map.of(
+                "role", "user",
+                "parts", List.of(Map.of("text", prompt)))));
+        payload.put("generationConfig", Map.of("temperature", llmTemperature));
+
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create(baseUrl + "/models/" + model + ":generateContent"))
+                .timeout(Duration.ofSeconds(llmTimeoutSeconds > 0 ? llmTimeoutSeconds : 30))
+                .header("x-goog-api-key", geminiApiKey)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("Gemini chat request failed with status "
+                    + response.statusCode() + ": " + response.body());
+        }
+        JsonNode root = objectMapper.readTree(response.body());
+        JsonNode parts = root.path("candidates").path(0).path("content").path("parts");
+        StringBuilder text = new StringBuilder();
+        for (JsonNode part : parts) {
+            if (part.path("thought").asBoolean(false)) {
+                continue;
+            }
+            String piece = part.path("text").asText("");
+            if (!piece.isBlank()) {
+                if (text.length() > 0) {
+                    text.append('\n');
+                }
+                text.append(piece);
+            }
+        }
+        if (text.length() == 0) {
+            throw new IllegalStateException("Gemini response did not contain a message");
+        }
+        log.debug("Gemini chat completion succeeded with model {}", model);
+        return text.toString().trim();
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private static String normalizeModelName(String model) {
+        String normalized = model.trim();
+        while (normalized.startsWith("models/")) {
+            normalized = normalized.substring("models/".length());
+        }
+        return normalized;
+    }
+
+    private static String trimTrailingSlash(String value) {
+        String trimmed = value.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     private String callOllama(String prompt) throws Exception {
@@ -279,7 +412,8 @@ public class AgentOrchestrationService {
             response.append("[").append(i + 1).append("] ").append(memories.get(i).memoryId());
         }
         response.append("\n\n(Local grounded mode: answers are composed directly from retrieved memories. "
-                + "Set LLM_PROVIDER=ollama with OLLAMA_ENABLED=true, or OPENAI_API_ENABLED=true and "
+                + "Set LLM_PROVIDER=groq with GROQ_API_KEY, LLM_PROVIDER=gemini with GEMINI_API_KEY, "
+                + "LLM_PROVIDER=ollama with OLLAMA_ENABLED=true, or OPENAI_API_ENABLED=true and "
                 + "OPENAI_API_KEY, for generative answers.)");
         return response.toString();
     }
