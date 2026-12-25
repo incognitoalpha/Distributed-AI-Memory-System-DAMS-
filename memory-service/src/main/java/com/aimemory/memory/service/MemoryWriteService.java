@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -161,6 +162,23 @@ public class MemoryWriteService {
 
         log.info("Memory updated, new version={}", saved.getVersion());
         return MemoryResponse.from(saved);
+    }
+
+    /**
+     * Lists active memories for the authenticated user, ordered by importance.
+     *
+     * @param tenantId the tenant identifier from JWT
+     * @param userId   the user identifier from JWT
+     * @param limit    maximum number of memories to return (1-200, default 50)
+     * @return list of memory responses
+     */
+    @Transactional(readOnly = true)
+    public List<MemoryResponse> list(UUID tenantId, UUID userId, int limit) {
+        int safeLimit = limit <= 0 ? 50 : Math.min(limit, 200);
+        return memoryRepository.findByTenantIdAndUserId(tenantId, userId).stream()
+                .limit(safeLimit)
+                .map(MemoryResponse::from)
+                .toList();
     }
 
     /**

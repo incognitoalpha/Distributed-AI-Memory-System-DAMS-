@@ -80,4 +80,31 @@ class QueryRewriterServiceTest {
         // Assert
         assertEquals("clean query", result);
     }
+
+    @Test
+    void rewriteQuery_strips_fillers_and_expands_abbreviations() {
+        assertEquals("what is my birthday", queryRewriterService
+                .rewriteQuery("  Can you tell me what's my bday  ").replaceAll("\\s+", " ").trim());
+
+        String expanded = queryRewriterService.rewriteQuery("my fav meds");
+        assertTrue(expanded.contains("favorite"));
+        assertTrue(expanded.contains("medication"));
+    }
+
+    @Test
+    void generateHypotheticalDocument_localHyde_expands_related_concepts() {
+        String hyde = queryRewriterService.generateHypotheticalDocument("Where do I live?");
+
+        assertTrue(hyde.contains("Where do I live?"));
+        assertTrue(hyde.toLowerCase().contains("related terms"));
+        // Curated residence concept aliases should enrich the hypothetical document.
+        assertTrue(hyde.contains("reside") || hyde.contains("home") || hyde.contains("residence"));
+        assertTrue(hyde.length() > 150);
+    }
+
+    @Test
+    void generateHypotheticalDocument_rejects_blank_query() {
+        assertThrows(IllegalArgumentException.class,
+                () -> queryRewriterService.generateHypotheticalDocument("   "));
+    }
 }

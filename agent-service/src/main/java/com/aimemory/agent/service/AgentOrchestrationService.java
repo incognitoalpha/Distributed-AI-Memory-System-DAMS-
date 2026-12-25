@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -28,9 +29,16 @@ import java.util.UUID;
  * Orchestrates the agent conversation flow.
  * Receives user message -> retrieves memories -> builds context -> calls LLM -> returns response.
  *
- * <p>When {@code openai.api.enabled=true} and an API key are configured, responses are
- * generated through the OpenAI chat completions API. Otherwise a deterministic local
- * response grounded in the retrieved memories is returned.</p>
+ * <p>Response provider selection via {@code llm.provider} ({@code auto}, {@code local},
+ * {@code openai}, {@code ollama}):</p>
+ * <ul>
+ *   <li>{@code openai}: OpenAI-compatible chat completions when {@code openai.api.enabled=true}
+ *       (or explicitly selected) and an API key is configured.</li>
+ *   <li>{@code ollama}: local Ollama chat model when {@code ollama.enabled=true}.</li>
+ *   <li>{@code local} (default in {@code auto} mode): deterministic answer grounded in the
+ *       retrieved memories with numbered citations and matched snippets.</li>
+ * </ul>
+ * <p>Remote provider failures automatically fall back to the deterministic grounded response.</p>
  *
  * @author agent
  * @since 1.0.0
@@ -43,8 +51,12 @@ public class AgentOrchestrationService {
     private static final int DEFAULT_TOKEN_BUDGET = 4000;
     private static final int MAX_EXTRACTED_MEMORIES = 5;
     private static final int MAX_MEMORY_LENGTH = 2000;
+    private static final int SNIPPET_LENGTH = 240;
 
-    @Value("${openai.api.enabled:false}")
+    @Value("${llm.provider:auto}")
+    private String llmProvider;
+
+    @Value("${openai.api.enabled:${LLM_ENABLED:false}}")
     private boolean llmEnabled;
 
     @Value("${openai.api.key:${OPENAI_API_KEY:}}")
@@ -62,6 +74,15 @@ public class AgentOrchestrationService {
     @Value("${llm.timeout-seconds:30}")
     private int llmTimeoutSeconds;
 
+    @Value("${ollama.enabled:false}")
+    private boolean ollamaEnabled;
+
+    @Value("${ollama.base-url:http://localhost:11434}")
+    private String ollamaBaseUrl;
+
+    @Value("${ollama.chat-model:llama3.2}")
+    private String ollamaChatModel;
+
     private final RetrievalServiceGrpcClient retrievalClient;
     private final ContextBuilderService contextBuilder;
     private final KafkaTemplate<String, Map<String, Object>> kafkaTemplate;
@@ -77,6 +98,15 @@ public class AgentOrchestrationService {
         this.retrievalClient = retrievalClient;
         this.contextBuilder = contextBuilder;
         this.kafkaTemplate = kafkaTemplate;
+        // Unit tests construct the service directly; default to the deterministic local provider.
+        this.llmProvider = "local";
+        this.llmEnabled = false;
+        this.ollamaEnabled = false;
+        this.llmModel = "gpt-4o-mini";
+        this.llmTemperature = 0.7;
+        this.llmTimeoutSeconds = 30;
+        this.ollamaChatModel = "llama3.2";
+        this.ollamaBaseUrl = "http://localhost:11434";
     }
 
     /**
@@ -105,7 +135,7 @@ public class AgentOrchestrationService {
             // Step 2: Build context prompt
             String prompt = contextBuilder.buildPrompt(message, memories);
 
-            // Step 3: Call LLM (OpenAI when configured, grounded local fallback otherwise)
+            // Step 3: Call LLM when configured, grounded deterministic fallback otherwise
             String response = callLlm(prompt, message, memories);
 
             // Step 4: Publish conversation event to Kafka
@@ -126,14 +156,42 @@ public class AgentOrchestrationService {
             String prompt,
             String message,
             List<RetrievalServiceGrpcClient.RetrievedMemory> memories) {
-        if (llmEnabled && openaiApiKey != null && !openaiApiKey.isBlank()) {
+        String provider = resolveProvider();
+        if ("openai".equals(provider)) {
             try {
                 return callOpenAi(prompt);
             } catch (Exception e) {
-                log.error("LLM call failed, falling back to local grounded response: {}", e.getMessage());
+                log.error("OpenAI call failed, falling back to local grounded response: {}", e.getMessage());
+            }
+        } else if ("ollama".equals(provider)) {
+            try {
+                return callOllama(prompt);
+            } catch (Exception e) {
+                log.error("Ollama call failed, falling back to local grounded response: {}", e.getMessage());
             }
         }
         return buildLocalResponse(message, memories);
+    }
+
+    private String resolveProvider() {
+        String configured = llmProvider != null ? llmProvider.trim().toLowerCase(Locale.ROOT) : "auto";
+        if ("local".equals(configured)) {
+            return "local";
+        }
+        if ("openai".equals(configured)) {
+            return openaiApiKey != null && !openaiApiKey.isBlank() ? "openai" : "local";
+        }
+        if ("ollama".equals(configured)) {
+            return ollamaEnabled ? "ollama" : "local";
+        }
+        // auto
+        if (llmEnabled && openaiApiKey != null && !openaiApiKey.isBlank()) {
+            return "openai";
+        }
+        if (ollamaEnabled) {
+            return "ollama";
+        }
+        return "local";
     }
 
     private String callOpenAi(String prompt) throws Exception {
@@ -161,23 +219,80 @@ public class AgentOrchestrationService {
         return content.asText();
     }
 
+    private String callOllama(String prompt) throws Exception {
+        String baseUrl = ollamaBaseUrl != null && ollamaBaseUrl.endsWith("/")
+                ? ollamaBaseUrl.substring(0, ollamaBaseUrl.length() - 1)
+                : (ollamaBaseUrl != null ? ollamaBaseUrl : "http://localhost:11434");
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", ollamaChatModel != null && !ollamaChatModel.isBlank()
+                ? ollamaChatModel : "llama3.2");
+        payload.put("stream", false);
+        payload.put("messages", List.of(Map.of("role", "user", "content", prompt)));
+        payload.put("options", Map.of("temperature", llmTemperature));
+
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/chat"))
+                .timeout(Duration.ofSeconds(llmTimeoutSeconds > 0 ? llmTimeoutSeconds : 30))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("Ollama chat request failed with status "
+                    + response.statusCode() + ": " + response.body());
+        }
+        JsonNode root = objectMapper.readTree(response.body());
+        String content = root.path("message").path("content").asText("");
+        if (content.isBlank()) {
+            throw new IllegalStateException("Ollama response did not contain a message");
+        }
+        return content;
+    }
+
     /**
      * Deterministic response used when no LLM provider is configured.
-     * Grounded in retrieved memories so the agent remains useful locally.
+     * Grounded in retrieved memories with numbered citations so the agent remains useful locally.
      */
     private String buildLocalResponse(
             String message,
             List<RetrievalServiceGrpcClient.RetrievedMemory> memories) {
         if (memories == null || memories.isEmpty()) {
-            return "I don't have any saved memories relevant to \"" + message + "\" yet.";
+            return "I don't have any saved memories relevant to \"" + message + "\" yet.\n\n"
+                    + "(Local grounded mode: no matching memories were retrieved.)";
         }
-        StringBuilder response = new StringBuilder("Based on your saved memories:\n");
+        StringBuilder response = new StringBuilder();
+        response.append("Here is what I found in your saved memories related to \"").append(message).append("\":\n\n");
         int count = Math.min(3, memories.size());
         for (int i = 0; i < count; i++) {
-            response.append("- ").append(memories.get(i).content()).append("\n");
+            RetrievalServiceGrpcClient.RetrievedMemory memory = memories.get(i);
+            String snippet = snippet(memory.content());
+            response.append("[").append(i + 1).append("] ").append(snippet);
+            if (memory.score() > 0.0) {
+                response.append(String.format(Locale.ROOT, " (relevance: %.2f)", memory.score()));
+            }
+            response.append(" [memoryId: ").append(memory.memoryId()).append("]\n");
         }
-        response.append("(Local grounded response; configure OPENAI_API_KEY and LLM_ENABLED=true for generative answers.)");
+        response.append("\nSources: ");
+        for (int i = 0; i < count; i++) {
+            if (i > 0) {
+                response.append(", ");
+            }
+            response.append("[").append(i + 1).append("] ").append(memories.get(i).memoryId());
+        }
+        response.append("\n\n(Local grounded mode: answers are composed directly from retrieved memories. "
+                + "Set LLM_PROVIDER=ollama with OLLAMA_ENABLED=true, or OPENAI_API_ENABLED=true and "
+                + "OPENAI_API_KEY, for generative answers.)");
         return response.toString();
+    }
+
+    private static String snippet(String content) {
+        if (content == null) {
+            return "";
+        }
+        String trimmed = content.trim().replaceAll("\\s+", " ");
+        if (trimmed.length() <= SNIPPET_LENGTH) {
+            return trimmed;
+        }
+        return trimmed.substring(0, SNIPPET_LENGTH) + "...";
     }
 
     private void publishConversationEvent(UUID tenantId, UUID userId, UUID conversationId,

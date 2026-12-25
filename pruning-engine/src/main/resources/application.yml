@@ -35,6 +35,13 @@ pruning:
   cron:
     schedule: "0 0 2 * * ?"  # Daily at 02:00 UTC
 
+# Embedding model metadata stamped on persisted semantic summaries
+embedding:
+  model:
+    name: ${EMBEDDING_MODEL_NAME:text-embedding-3-small}
+    version: ${EMBEDDING_MODEL_VERSION:v1}
+    dimension: ${EMBEDDING_MODEL_DIMENSION:1536}
+
 logging:
   level:
     com.aimemory: DEBUG

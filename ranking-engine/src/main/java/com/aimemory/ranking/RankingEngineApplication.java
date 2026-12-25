@@ -1,5 +1,6 @@
 package com.aimemory.ranking;
 
+import com.aimemory.shared.time.TimeZoneDefaults;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
@@ -13,6 +14,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class RankingEngineApplication {
 
     public static void main(String[] args) {
+        TimeZoneDefaults.useUtc();
         SpringApplication.run(RankingEngineApplication.class, args);
     }
 }

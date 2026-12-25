@@ -37,6 +37,10 @@ spring:
           uri: ${AGENT_SERVICE_URI:http://127.0.0.1:8086}
           predicates:
             - Path=/api/v1/agent/**
+        - id: pruning-engine
+          uri: ${PRUNING_SERVICE_URI:http://127.0.0.1:8088}
+          predicates:
+            - Path=/api/v1/pruning/**
 
   data:
     redis:
@@ -56,6 +60,8 @@ management:
 # JWT Configuration - must match auth-service
 jwt:
   secret: ${JWT_SECRET:this-is-a-32-character-secret-key!!}
+  # Comma-separated previous signing secrets accepted during key rotation
+  previous-secrets: ${JWT_PREVIOUS_SECRETS:}
 
 # Rate limiting
 rate-limit:

@@ -1,12 +1,34 @@
 package com.aimemory.retrieval.pipeline;
 
+import com.aimemory.shared.nlp.TextAnalysis;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Service for query rewriting using HyDE (Hypothetical Document Embeddings).
- * Generates a hypothetical document to improve embedding quality.
+ * Generates a hypothetical memory document to improve embedding quality.
+ *
+ * <p>Provider selection via {@code hyde.provider} ({@code auto}, {@code local},
+ * {@code openai}, {@code ollama}): when an OpenAI or Ollama chat provider is enabled
+ * the hypothetical document is written by the LLM; otherwise (the default) a
+ * deterministic local document is expanded with query normalization, related terms
+ * and concept aliases from {@link TextAnalysis} so offline retrieval still benefits
+ * from synonym and concept matching.</p>
  *
  * @author agent
  * @since 1.0.0
@@ -15,6 +37,80 @@ import org.springframework.stereotype.Service;
 public class QueryRewriterService {
 
     private static final Logger log = LoggerFactory.getLogger(QueryRewriterService.class);
+
+    private static final Map<String, String> ABBREVIATIONS = Map.ofEntries(
+            Map.entry("bday", "birthday"),
+            Map.entry("fav", "favorite"),
+            Map.entry("fave", "favorite"),
+            Map.entry("addr", "address"),
+            Map.entry("apt", "apartment"),
+            Map.entry("prefs", "preferences"),
+            Map.entry("pref", "preference"),
+            Map.entry("meds", "medication"),
+            Map.entry("doc", "doctor"),
+            Map.entry("wfh", "work from home"),
+            Map.entry("tel", "phone"),
+            Map.entry("dept", "department"),
+            Map.entry("mgr", "manager")
+    );
+
+    private static final String HYDE_PROMPT_TEMPLATE = """
+            Write a concise, factual hypothetical memory note (2-4 sentences) that would answer
+            the user's question if it were stored in a personal memory system.
+            Write in the third person about the user ("The user ...") and do not ask questions.
+            Include plausible specifics such as places, dates, names, preferences or facts implied
+            by the question so semantic search can match related stored memories.
+
+            Question: %s
+            Hypothetical memory note:""";
+
+    private final String provider;
+    private final boolean openaiEnabled;
+    private final String openaiApiKey;
+    private final String openaiApiUrl;
+    private final boolean ollamaEnabled;
+    private final String ollamaBaseUrl;
+    private final String ollamaChatModel;
+    private final String llmModel;
+    private final double temperature;
+    private final int timeoutSeconds;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final HttpClient httpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+
+    /**
+     * Unit-test constructor: deterministic local HyDE with no remote providers.
+     */
+    public QueryRewriterService() {
+        this("local", false, "", "https://api.openai.com/v1/chat/completions",
+                false, "http://localhost:11434", "llama3.2", "gpt-4o-mini", 0.2, 20);
+    }
+
+    @Autowired
+    public QueryRewriterService(
+            @Value("${hyde.provider:auto}") String provider,
+            @Value("${openai.api.enabled:false}") boolean openaiEnabled,
+            @Value("${openai.api.key:${OPENAI_API_KEY:}}") String openaiApiKey,
+            @Value("${openai.api.url:https://api.openai.com/v1/chat/completions}") String openaiApiUrl,
+            @Value("${ollama.enabled:false}") boolean ollamaEnabled,
+            @Value("${ollama.base-url:http://localhost:11434}") String ollamaBaseUrl,
+            @Value("${ollama.chat-model:llama3.2}") String ollamaChatModel,
+            @Value("${llm.model:gpt-4o-mini}") String llmModel,
+            @Value("${hyde.temperature:0.2}") double temperature,
+            @Value("${hyde.timeout-seconds:20}") int timeoutSeconds) {
+        this.provider = provider != null ? provider.trim().toLowerCase(Locale.ROOT) : "auto";
+        this.openaiEnabled = openaiEnabled;
+        this.openaiApiKey = openaiApiKey != null ? openaiApiKey.trim() : "";
+        this.openaiApiUrl = openaiApiUrl;
+        this.ollamaEnabled = ollamaEnabled;
+        this.ollamaBaseUrl = ollamaBaseUrl != null ? ollamaBaseUrl.trim() : "http://localhost:11434";
+        this.ollamaChatModel = ollamaChatModel != null && !ollamaChatModel.isBlank()
+                ? ollamaChatModel.trim() : "llama3.2";
+        this.llmModel = llmModel != null && !llmModel.isBlank() ? llmModel.trim() : "gpt-4o-mini";
+        this.temperature = temperature;
+        this.timeoutSeconds = Math.max(1, timeoutSeconds);
+    }
 
     /**
      * Generates a hypothetical document for the given query.
@@ -30,36 +126,170 @@ public class QueryRewriterService {
         }
         log.debug("Generating HyDE document for query: {}", query.substring(0, Math.min(50, query.length())));
 
-        // In production, this would call an LLM to generate a hypothetical document
-        // For now, we return a simple transformation as placeholder
-        String hydeDocument = generateSimpleHyde(query);
+        String remote = tryLlmHyde(query);
+        String hydeDocument = (remote != null && remote.length() >= 30) ? remote : generateLocalHyde(query);
 
-        log.debug("HyDE document generated (length={})", hydeDocument.length());
+        log.debug("HyDE document generated (length={}, remote={})", hydeDocument.length(), remote != null);
         return hydeDocument;
     }
 
     /**
-     * Simple HyDE generation for development/testing.
-     * In production, use LangChain4j to call an LLM.
-     */
-    private String generateSimpleHyde(String query) {
-        // Convert query to hypothetical answer format
-        return "The answer to the question about " + query +
-                " is that it involves relevant information and details " +
-                "that can be found in the knowledge base. " +
-                "Specific examples include documented facts, " +
-                "recorded experiences, and established knowledge.";
-    }
-
-    /**
-     * Rewrites query with additional context if needed.
-     * Can expand abbreviations, add context, etc.
+     * Rewrites a query with light normalization: trims whitespace, expands contractions,
+     * strips conversational fillers and expands common abbreviations while preserving the
+     * meaning of the original question.
      */
     public String rewriteQuery(String query) {
         if (query == null) {
             throw new IllegalArgumentException("Query must not be null");
         }
-        // Simple query rewriting - in production use more sophisticated techniques
-        return query.trim();
+        String cleaned = TextAnalysis.cleanQuery(query);
+        if (cleaned.isBlank()) {
+            return query.trim();
+        }
+        // Preserve question words that make intent explicit for sparse/LLM search.
+        String normalized = cleaned.replaceAll("\\b(what|where|when|who|why|how|which|do|does|did|is|are|was|were|can|could|would|should|have|has|had|will)\\b", " $1 ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        String[] tokens = normalized.split(" ");
+        StringBuilder rewritten = new StringBuilder();
+        for (String token : tokens) {
+            if (token.isBlank()) {
+                continue;
+            }
+            String lower = token.toLowerCase(Locale.ROOT);
+            String expanded = ABBREVIATIONS.get(lower);
+            String output = expanded != null ? expanded : token;
+            if (!rewritten.isEmpty()) {
+                rewritten.append(' ');
+            }
+            rewritten.append(output);
+        }
+        return rewritten.toString().trim();
+    }
+
+    private String tryLlmHyde(String query) {
+        String resolved = resolveProvider();
+        if ("openai".equals(resolved)) {
+            try {
+                return callOpenAi(query);
+            } catch (Exception e) {
+                log.warn("OpenAI HyDE generation failed, using deterministic local HyDE: {}", e.getMessage());
+                return null;
+            }
+        }
+        if ("ollama".equals(resolved)) {
+            try {
+                return callOllama(query);
+            } catch (Exception e) {
+                log.warn("Ollama HyDE generation failed, using deterministic local HyDE: {}", e.getMessage());
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private String resolveProvider() {
+        if ("local".equals(provider)) {
+            return "local";
+        }
+        if ("openai".equals(provider)) {
+            return openaiApiKey.isBlank() ? "local" : "openai";
+        }
+        if ("ollama".equals(provider)) {
+            return ollamaEnabled ? "ollama" : "local";
+        }
+        if (openaiEnabled && !openaiApiKey.isBlank()) {
+            return "openai";
+        }
+        if (ollamaEnabled) {
+            return "ollama";
+        }
+        return "local";
+    }
+
+    private String callOpenAi(String query) throws Exception {
+        String body = objectMapper.writeValueAsString(Map.of(
+                "model", llmModel,
+                "temperature", temperature,
+                "messages", List.of(
+                        Map.of("role", "system", "content",
+                                "You write concise hypothetical personal memory notes for semantic retrieval."),
+                        Map.of("role", "user", "content", String.format(HYDE_PROMPT_TEMPLATE, query)))
+        ));
+        HttpRequest request = HttpRequest.newBuilder(URI.create(openaiApiUrl))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
+                .header("Authorization", "Bearer " + openaiApiKey)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("OpenAI HyDE request failed with status "
+                    + response.statusCode());
+        }
+        JsonNode root = objectMapper.readTree(response.body());
+        String content = root.path("choices").path(0).path("message").path("content").asText("");
+        return content.trim();
+    }
+
+    private String callOllama(String query) throws Exception {
+        String baseUrl = ollamaBaseUrl.endsWith("/")
+                ? ollamaBaseUrl.substring(0, ollamaBaseUrl.length() - 1)
+                : ollamaBaseUrl;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", ollamaChatModel);
+        payload.put("stream", false);
+        payload.put("messages", List.of(
+                Map.of("role", "system", "content",
+                        "You write concise hypothetical personal memory notes for semantic retrieval."),
+                Map.of("role", "user", "content", String.format(HYDE_PROMPT_TEMPLATE, query))));
+        payload.put("options", Map.of("temperature", temperature));
+
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/chat"))
+                .timeout(Duration.ofSeconds(timeoutSeconds))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("Ollama HyDE request failed with status "
+                    + response.statusCode());
+        }
+        JsonNode root = objectMapper.readTree(response.body());
+        return root.path("message").path("content").asText("").trim();
+    }
+
+    /**
+     * Deterministic HyDE document built entirely offline from the query, its normalized
+     * form, related vocabulary and concept aliases. It always includes the original query
+     * so lexical matching still sees the user's exact wording.
+     */
+    private String generateLocalHyde(String query) {
+        String cleaned = TextAnalysis.cleanQuery(query);
+        List<String> related = TextAnalysis.relatedTerms(query);
+        List<String> rewrittenAlternatives = new java.util.ArrayList<>();
+        if (!cleaned.isBlank() && !cleaned.equalsIgnoreCase(query.trim())) {
+            rewrittenAlternatives.add(cleaned);
+        }
+        String rewritten = rewriteQuery(query);
+        if (!rewritten.isBlank() && !rewritten.toLowerCase(Locale.ROOT).equals(query.trim().toLowerCase(Locale.ROOT))) {
+            rewrittenAlternatives.add(rewritten);
+        }
+
+        StringBuilder doc = new StringBuilder();
+        doc.append("Question: ").append(query.trim()).append('\n');
+        doc.append("Hypothetical memory note: The user has stored personal memories relevant to this question. ");
+        doc.append("A matching memory likely records concrete facts, preferences, plans, names, places, dates and prior experiences about ")
+                .append(cleaned.isBlank() ? query.trim() : cleaned).append(". ");
+        if (!related.isEmpty()) {
+            doc.append("Related terms and likely vocabulary that may appear in the stored memory: ")
+                    .append(String.join(", ", related)).append(". ");
+        }
+        if (!rewrittenAlternatives.isEmpty()) {
+            doc.append("Possible phrasings of the query: ")
+                    .append(String.join("; ", rewrittenAlternatives)).append(". ");
+        }
+        doc.append("The memory would answer the question directly in complete, natural sentences with specific details so that semantic similarity finds it even when the wording differs from the original question.");
+        return doc.toString();
     }
 }

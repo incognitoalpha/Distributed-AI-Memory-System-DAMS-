@@ -96,6 +96,47 @@ class ReRankingServiceTest {
     }
 
     @Test
+    void reRank_promotes_semantically_related_memory_over_higher_candidate_score() {
+        UUID relevantId = UUID.randomUUID();
+        UUID irrelevantId = UUID.randomUUID();
+        List<HybridSearchService.MemoryCandidate> candidates = List.of(
+                new HybridSearchService.MemoryCandidate(
+                        irrelevantId, "Database servers replicate write-ahead logs across nodes.",
+                        0.92, "EPISODIC", UUID.randomUUID(), 1, 0.5),
+                new HybridSearchService.MemoryCandidate(
+                        relevantId, "The user resides in Seattle near the waterfront.",
+                        0.55, "EPISODIC", UUID.randomUUID(), 1, 0.5)
+        );
+
+        List<ReRankingService.RankedMemory> result =
+                reRankingService.reRank("Where do I live?", candidates);
+
+        assertEquals(2, result.size());
+        assertEquals(relevantId, result.get(0).memoryId(),
+                "Memory with synonymous concept match should outrank keyword-mismatched candidate");
+    }
+
+    @Test
+    void reRank_semantic_ranking_remains_deterministic() {
+        List<HybridSearchService.MemoryCandidate> candidates = List.of(
+                new HybridSearchService.MemoryCandidate(
+                        UUID.randomUUID(), "My favorite food is ramen and I drink tea daily.",
+                        0.7, "EPISODIC", UUID.randomUUID(), 1, 0.5),
+                new HybridSearchService.MemoryCandidate(
+                        UUID.randomUUID(), "Quarterly budget spreadsheet for the finance team.",
+                        0.7, "SEMANTIC", UUID.randomUUID(), 1, 0.5)
+        );
+
+        List<ReRankingService.RankedMemory> first = reRankingService.reRank("What do I like to eat?", candidates);
+        List<ReRankingService.RankedMemory> second = reRankingService.reRank("What do I like to eat?", candidates);
+
+        assertEquals(first.stream().map(ReRankingService.RankedMemory::memoryId).toList(),
+                second.stream().map(ReRankingService.RankedMemory::memoryId).toList());
+        assertEquals(first.stream().map(ReRankingService.RankedMemory::score).toList(),
+                second.stream().map(ReRankingService.RankedMemory::score).toList());
+    }
+
+    @Test
     void rankedMemory_record() {
         // Arrange & Act
         ReRankingService.RankedMemory ranked = new ReRankingService.RankedMemory(

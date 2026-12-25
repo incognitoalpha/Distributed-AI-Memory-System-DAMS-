@@ -3,13 +3,10 @@ package com.aimemory.auth.api.dto;
 import jakarta.validation.constraints.NotBlank;
 
 /**
- * Request DTO for token refresh.
- *
- * @author agent
- * @since 1.0.0
+ * Request DTO for rotating a persisted refresh token.
  */
 public record RefreshTokenRequest(
-        @NotBlank(message = "Token is required")
-        String token
+        @NotBlank(message = "Refresh token is required")
+        String refreshToken
 ) {
 }

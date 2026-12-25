@@ -1,5 +1,6 @@
 package com.aimemory.gateway;
 
+import com.aimemory.shared.time.TimeZoneDefaults;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
@@ -26,6 +27,7 @@ import org.springframework.boot.autoconfigure.security.reactive.ReactiveUserDeta
 public class GatewayApplication {
 
     public static void main(String[] args) {
+        TimeZoneDefaults.useUtc();
         SpringApplication.run(GatewayApplication.class, args);
     }
 }

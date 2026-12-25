@@ -1,5 +1,6 @@
 package com.aimemory.memory;
 
+import com.aimemory.shared.time.TimeZoneDefaults;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
@@ -14,6 +15,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class MemoryServiceApplication {
 
     public static void main(String[] args) {
+        TimeZoneDefaults.useUtc();
         SpringApplication.run(MemoryServiceApplication.class, args);
     }
 }

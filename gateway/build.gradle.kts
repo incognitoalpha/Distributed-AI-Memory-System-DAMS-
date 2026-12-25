@@ -6,7 +6,9 @@ plugins {
 
 dependencies {
     implementation(project(":shared-lib"))
-    implementation("org.springframework.cloud:spring-cloud-starter-gateway:4.2.0")
+    // Spring Cloud 2023.0.x (Gateway 4.1.x) aligns with Spring Boot 3.3 / Spring Framework 6.1.
+    // 4.1.7+ calls HttpHeaders.headerSet(), which only exists in Spring Framework 6.2.
+    implementation("org.springframework.cloud:spring-cloud-starter-gateway:4.1.5")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-security")
     implementation("org.springframework.boot:spring-boot-starter-data-redis")
@@ -19,6 +21,7 @@ dependencies {
     implementation("io.grpc:grpc-stub:1.64.0")
     implementation("io.micrometer:micrometer-registry-prometheus")
     implementation("io.micrometer:micrometer-core")
+    implementation("org.webjars:swagger-ui:5.17.14")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.testcontainers:testcontainers")
     testImplementation("org.testcontainers:junit-jupiter")

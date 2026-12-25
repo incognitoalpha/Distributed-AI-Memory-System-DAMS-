@@ -1,5 +1,6 @@
 package com.aimemory.embedding.service;
 
+import com.aimemory.shared.nlp.TextAnalysis;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
@@ -22,10 +23,17 @@ import java.util.UUID;
 /**
  * Service for generating vector embeddings.
  *
- * <p>When OpenAI is enabled via {@code openai.api.enabled=true} and an API key is
- * configured, the text is embedded through the OpenAI embeddings endpoint. Otherwise a
- * deterministic local bag-of-words hashed embedding is produced so the full pipeline can
- * run without external credentials.</p>
+ * <p>Provider selection via {@code embedding.provider} (or the legacy
+ * {@code openai.api.enabled} / {@code ollama.enabled} flags):</p>
+ * <ul>
+ *   <li>{@code local} (default): deterministic, dependency-free hashed embedding using
+ *       lexical features, character trigrams, word bigrams and a curated semantic concept
+ *       lexicon (see {@link TextAnalysis#hashedEmbedding}). Works offline.</li>
+ *   <li>{@code ollama}: local neural embeddings from a running Ollama instance
+ *       (for example {@code nomic-embed-text}, 768 dimensions). Falls back to local
+ *       hashing on failure.</li>
+ *   <li>{@code openai}: OpenAI embeddings API. Falls back to local hashing on failure.</li>
+ * </ul>
  *
  * @author agent
  * @since 1.0.0
@@ -43,6 +51,21 @@ public class EmbeddingGenerationService {
 
     @Value("${openai.api.url:https://api.openai.com/v1/embeddings}")
     private String openaiApiUrl;
+
+    @Value("${embedding.provider:auto}")
+    private String embeddingProvider;
+
+    @Value("${ollama.enabled:false}")
+    private boolean ollamaEnabled;
+
+    @Value("${ollama.base-url:http://localhost:11434}")
+    private String ollamaBaseUrl;
+
+    @Value("${ollama.embedding-model:}")
+    private String ollamaEmbeddingModel;
+
+    @Value("${ollama.timeout-seconds:30}")
+    private int ollamaTimeoutSeconds;
 
     @Value("${embedding.model.name:text-embedding-3-small}")
     private String modelName;
@@ -64,7 +87,7 @@ public class EmbeddingGenerationService {
      * @param text the text to embed
      * @return embedding result with vector and metadata
      */
-    @CircuitBreaker(name = "openai", fallbackMethod = "generateEmbeddingFallback")
+    @CircuitBreaker(name = "openai", fallbackMethod = "generateLocalFallback")
     public EmbeddingResult generateEmbedding(String text) {
         if (text == null || text.isBlank()) {
             throw new IllegalArgumentException("Text to embed must not be null or blank");
@@ -73,8 +96,11 @@ public class EmbeddingGenerationService {
 
         try {
             ModelVersionRegistry.ModelInfo model = modelRegistry.getActiveModel();
+            String provider = resolveProvider();
             List<Double> vector;
-            if (openaiEnabled && openaiApiKey != null && !openaiApiKey.isBlank()) {
+            if ("ollama".equals(provider)) {
+                vector = callOllama(text, model);
+            } else if ("openai".equals(provider)) {
                 vector = callOpenAi(text);
             } else {
                 vector = generateLocalEmbedding(text, model.dimension());
@@ -92,6 +118,20 @@ public class EmbeddingGenerationService {
             log.error("Failed to generate embedding: {}", e.getMessage());
             throw new EmbeddingGenerationException("Failed to generate embedding", e);
         }
+    }
+
+    private String resolveProvider() {
+        String configured = embeddingProvider != null ? embeddingProvider.trim().toLowerCase(Locale.ROOT) : "";
+        if (!configured.isEmpty() && !"auto".equals(configured)) {
+            return configured;
+        }
+        if (openaiEnabled && openaiApiKey != null && !openaiApiKey.isBlank()) {
+            return "openai";
+        }
+        if (ollamaEnabled) {
+            return "ollama";
+        }
+        return "local";
     }
 
     private List<Double> callOpenAi(String text) throws Exception {
@@ -112,8 +152,41 @@ public class EmbeddingGenerationService {
         }
         JsonNode root = objectMapper.readTree(response.body());
         JsonNode embedding = root.path("data").path(0).path("embedding");
+        return toVector(embedding, "OpenAI");
+    }
+
+    private List<Double> callOllama(String text, ModelVersionRegistry.ModelInfo model) throws Exception {
+        String ollamaModel = (ollamaEmbeddingModel != null && !ollamaEmbeddingModel.isBlank())
+                ? ollamaEmbeddingModel.trim()
+                : model.modelName();
+        String baseUrl = ollamaBaseUrl.endsWith("/")
+                ? ollamaBaseUrl.substring(0, ollamaBaseUrl.length() - 1)
+                : ollamaBaseUrl;
+        String body = objectMapper.writeValueAsString(Map.of(
+                "model", ollamaModel,
+                "prompt", text
+        ));
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/api/embeddings"))
+                .timeout(Duration.ofSeconds(Math.max(1, ollamaTimeoutSeconds)))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new IllegalStateException("Ollama embeddings request failed with status "
+                    + response.statusCode() + ": " + response.body());
+        }
+        JsonNode root = objectMapper.readTree(response.body());
+        JsonNode embedding = root.path("embedding");
         if (!embedding.isArray() || embedding.isEmpty()) {
-            throw new IllegalStateException("OpenAI response did not contain an embedding");
+            embedding = root.path("embeddings").path(0);
+        }
+        return toVector(embedding, "Ollama");
+    }
+
+    private static List<Double> toVector(JsonNode embedding, String provider) {
+        if (!embedding.isArray() || embedding.isEmpty()) {
+            throw new IllegalStateException(provider + " response did not contain an embedding");
         }
         List<Double> vector = new ArrayList<>(embedding.size());
         for (JsonNode value : embedding) {
@@ -123,19 +196,38 @@ public class EmbeddingGenerationService {
     }
 
     /**
-     * Fallback method when the embedding provider is unavailable.
+     * Legacy fallback method retained for compatibility. Returns an unsuccessful empty
+     * result when called directly.
      */
     public EmbeddingResult generateEmbeddingFallback(String text, Throwable t) {
         log.warn("Embedding generation fallback triggered: {}", t.getMessage());
-        // Return empty embedding - downstream can handle gracefully
         ModelVersionRegistry.ModelInfo model = modelRegistry.getActiveModel();
         return new EmbeddingResult(
                 UUID.randomUUID(),
-                List.of(), // Empty vector
+                List.of(),
                 model.modelName(),
                 model.modelVersion(),
                 model.dimension(),
                 false
+        );
+    }
+
+    /**
+     * Circuit-breaker fallback: deterministically hash locally so a configured remote
+     * provider outage does not drop embeddings from the pipeline.
+     */
+    public EmbeddingResult generateLocalFallback(String text, Throwable t) {
+        log.warn("Remote embedding provider failed ({}); using local hashed embedding fallback",
+                t.getMessage());
+        ModelVersionRegistry.ModelInfo model = modelRegistry.getActiveModel();
+        List<Double> vector = generateLocalEmbedding(text != null ? text : "", model.dimension());
+        return new EmbeddingResult(
+                UUID.randomUUID(),
+                vector,
+                model.modelName(),
+                model.modelVersion(),
+                vector.size(),
+                true
         );
     }
 
@@ -152,45 +244,13 @@ public class EmbeddingGenerationService {
     }
 
     /**
-     * Deterministic local embedding using hashed bag-of-words features. Similar texts share
-     * tokens and therefore produce similar normalized vectors, which makes local hybrid
-     * retrieval work without an external embedding provider.
+     * Deterministic local embedding with lexical, bigram, char-trigram and curated concept
+     * features. Similar texts (including concept aliases such as live/reside or
+     * prefer/favorite) produce similar normalized vectors, making hybrid retrieval work
+     * without an external embedding provider.
      */
     private List<Double> generateLocalEmbedding(String text, int dimension) {
-        int dim = Math.max(1, dimension);
-        double[] vector = new double[dim];
-        String[] tokens = text.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+");
-        int tokenCount = 0;
-        for (String token : tokens) {
-            if (token.isBlank()) {
-                continue;
-            }
-            tokenCount++;
-            int hash = token.hashCode();
-            int index = Math.floorMod(hash, dim);
-            double sign = ((hash >>> 16) & 1) == 0 ? 1.0 : -1.0;
-            vector[index] += sign;
-        }
-        if (tokenCount == 0) {
-            vector[Math.floorMod(text.hashCode(), dim)] = 1.0;
-        }
-
-        double norm = 0.0;
-        for (double v : vector) {
-            norm += v * v;
-        }
-        norm = Math.sqrt(norm);
-        List<Double> result = new ArrayList<>(dim);
-        if (norm > 0.0) {
-            for (double v : vector) {
-                result.add(v / norm);
-            }
-        } else {
-            for (int i = 0; i < dim; i++) {
-                result.add(i == 0 ? 1.0 : 0.0);
-            }
-        }
-        return result;
+        return TextAnalysis.hashedEmbedding(text, Math.max(1, dimension));
     }
 
     public record EmbeddingResult(

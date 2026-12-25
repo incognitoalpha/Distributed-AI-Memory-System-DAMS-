@@ -1,23 +1,17 @@
 package com.aimemory.pruning.scheduler;
 
-import com.aimemory.pruning.service.PruningDecisionService;
-import com.aimemory.pruning.service.SoftDeleteService;
-import com.aimemory.pruning.service.SummarizationService;
+import com.aimemory.pruning.service.PruningExecutionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
 
 /**
- * Scheduled job that runs daily to prune low-value memories.
- * Runs at 02:00 UTC by default.
+ * Scheduled job that runs daily to prune low-value memories and to hard-delete
+ * memories whose retention hold has expired. Delegates to
+ * {@link PruningExecutionService}, which is also callable via the REST API.
  *
  * @author agent
  * @since 1.0.0
@@ -27,20 +21,10 @@ public class PruningScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(PruningScheduler.class);
 
-    private final PruningDecisionService decisionService;
-    private final SoftDeleteService softDeleteService;
-    private final SummarizationService summarizationService;
-    private final KafkaTemplate<String, Map<String, Object>> kafkaTemplate;
+    private final PruningExecutionService executionService;
 
-    public PruningScheduler(
-            PruningDecisionService decisionService,
-            SoftDeleteService softDeleteService,
-            SummarizationService summarizationService,
-            KafkaTemplate<String, Map<String, Object>> kafkaTemplate) {
-        this.decisionService = decisionService;
-        this.softDeleteService = softDeleteService;
-        this.summarizationService = summarizationService;
-        this.kafkaTemplate = kafkaTemplate;
+    public PruningScheduler(PruningExecutionService executionService) {
+        this.executionService = executionService;
     }
 
     /**
@@ -49,27 +33,10 @@ public class PruningScheduler {
     @Scheduled(cron = "0 0 2 * * ?", zone = "UTC")
     public void runPruningJob() {
         log.info("Starting daily pruning job at {}", Instant.now());
-
         try {
-            List<UUID> tenants = decisionService.findAllTenantIds();
-
-            int totalPruned = 0;
-            for (UUID tenantId : tenants) {
-                List<UUID> candidates = decisionService.findPruningCandidates(tenantId);
-                if (candidates.isEmpty()) {
-                    continue;
-                }
-
-                log.info("Processing {} pruning candidates for tenantId={}", candidates.size(), tenantId);
-                int pruned = softDeleteService.softDeleteBatch(candidates, tenantId);
-                totalPruned += pruned;
-
-                for (UUID memoryId : candidates) {
-                    publishPrunedEvent(memoryId, tenantId, null);
-                }
-            }
-
-            log.info("Pruning job complete: {} pruned", totalPruned);
+            PruningExecutionService.PruneRunResult result = executionService.runPruning(null);
+            log.info("Pruning job complete: tenants={}, candidates={}, pruned={}",
+                    result.tenantsProcessed(), result.candidates(), result.pruned());
         } catch (Exception e) {
             log.error("Pruning job failed: {}", e.getMessage(), e);
         }
@@ -83,30 +50,10 @@ public class PruningScheduler {
     public void runHardDeleteJob() {
         log.info("Starting hard-delete job at {}", Instant.now());
         try {
-            int deleted = softDeleteService.hardDeleteEligible();
-            log.info("Hard-delete job complete: {} memories permanently deleted", deleted);
+            PruningExecutionService.HardDeleteResult result = executionService.runHardDelete();
+            log.info("Hard-delete job complete: {} memories permanently deleted", result.deleted());
         } catch (Exception e) {
             log.error("Hard-delete job failed: {}", e.getMessage(), e);
-        }
-    }
-
-    private void publishPrunedEvent(UUID memoryId, UUID tenantId, UUID userId) {
-        Map<String, Object> event = new HashMap<>();
-        event.put("eventType", "MEMORY_PRUNED");
-        event.put("memoryId", memoryId.toString());
-        event.put("tenantId", tenantId.toString());
-        event.put("userId", userId != null ? userId.toString() : null);
-        event.put("timestamp", Instant.now().toString());
-
-        try {
-            kafkaTemplate.send("memory.pruned", memoryId.toString(), event)
-                    .whenComplete((result, ex) -> {
-                        if (ex != null) {
-                            log.error("Failed to publish memory.pruned event for memoryId={}", memoryId, ex);
-                        }
-                    });
-        } catch (Exception e) {
-            log.error("Failed to enqueue memory.pruned event for memoryId={}", memoryId, e);
         }
     }
 }

@@ -19,7 +19,7 @@ services:
       retries: 5
 
   weaviate:
-    image: semitechnologies/weaviate:1.24.0
+    image: semitechnologies/weaviate:1.24.26
     container_name: aimemory-weaviate
     environment:
       QUERY_DEFAULTS_LIMIT: 25

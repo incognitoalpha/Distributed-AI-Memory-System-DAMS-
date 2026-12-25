@@ -1,31 +1,53 @@
-$body = @{
-    tenantId = "550e8400-e29b-41d4-a716-446655440000"
-    userId = "550e8400-e29b-41d4-a716-446655440001"
-    roles = @("ROLE_USER")
-} | ConvertTo-Json
+# Debug helper: exercises registration, login, and /auth/me directly and through the gateway.
+$stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$email = "debug+$stamp@example.com"
+$password = "s3cret-pass-123"
 
-Write-Host "Testing Auth directly (port 8081)..."
-try {
-    $response = Invoke-WebRequest -Uri http://localhost:8081/auth/token -Method POST -ContentType "application/json" -Body $body -UseBasicParsing
-    Write-Host "Auth direct Success: $($response.Content)"
-} catch {
-    Write-Host "Auth direct Failed: $($_.Exception.Message)"
-    if ($_.Exception.Response) {
-        $reader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
-        $respBody = $reader.ReadToEnd()
-        Write-Host "Error Body: $respBody"
+function Show-Call($label, $scriptBlock) {
+    Write-Host "`n$label"
+    try {
+        $result = & $scriptBlock
+        Write-Host "Success: $($result | ConvertTo-Json -Depth 6 -Compress)"
+        return $result
+    } catch {
+        Write-Host "Failed: $($_.Exception.Message)"
+        if ($_.Exception.Response) {
+            $reader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
+            Write-Host "Error Body: $($reader.ReadToEnd())"
+        }
     }
 }
 
-Write-Host "`nTesting Gateway (port 8080)..."
-try {
-    $responseG = Invoke-WebRequest -Uri http://localhost:8080/auth/token -Method POST -ContentType "application/json" -Body $body -UseBasicParsing
-    Write-Host "Gateway Success: $($responseG.Content)"
-} catch {
-    Write-Host "Gateway Failed: $($_.Exception.Message)"
-    if ($_.Exception.Response) {
-        $reader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
-        $respBody = $reader.ReadToEnd()
-        Write-Host "Error Body: $respBody"
-    }
+$directRegisterBody = @{
+    tenantName = "Debug Workspace $stamp"
+    email = $email
+    password = $password
+    displayName = "Debug User"
+} | ConvertTo-Json
+
+$direct = Show-Call "Register directly (port 8081)" {
+    Invoke-WebRequest -Uri http://localhost:8081/auth/register -Method POST `
+        -ContentType "application/json" -Body $directRegisterBody -UseBasicParsing |
+        ForEach-Object { $_.Content | ConvertFrom-Json }
+}
+
+$loginBody = @{ email = $email; password = $password } | ConvertTo-Json
+$gateway = Show-Call "Login via Gateway (port 8080)" {
+    Invoke-WebRequest -Uri http://localhost:8080/auth/login -Method POST `
+        -ContentType "application/json" -Body $loginBody -UseBasicParsing |
+        ForEach-Object { $_.Content | ConvertFrom-Json }
+}
+
+if ($gateway -and $gateway.accessToken) {
+    Show-Call "GET /auth/me via Gateway" {
+        Invoke-WebRequest -Uri http://localhost:8080/auth/me -Method GET `
+            -Headers @{ Authorization = "Bearer $($gateway.accessToken)" } -UseBasicParsing |
+            ForEach-Object { $_.Content | ConvertFrom-Json }
+    } | Out-Null
+} elseif ($direct -and $direct.accessToken) {
+    Show-Call "GET /auth/me directly (port 8081)" {
+        Invoke-WebRequest -Uri http://localhost:8081/auth/me -Method GET `
+            -Headers @{ Authorization = "Bearer $($direct.accessToken)" } -UseBasicParsing |
+            ForEach-Object { $_.Content | ConvertFrom-Json }
+    } | Out-Null
 }

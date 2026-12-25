@@ -13,7 +13,9 @@ spring:
 
   jpa:
     hibernate:
-      ddl-auto: validate
+      # Schema is owned by memory-service Flyway migrations (V9__create_auth_tables.sql).
+      # Disabling startup validation lets auth-service boot in any order; CRUD requires the schema.
+      ddl-auto: none
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
@@ -28,10 +30,15 @@ management:
       prometheus:
         enabled: true
 
-# JWT Configuration - secret must be at least 256 bits (32 chars)
+# JWT Configuration - secret must be at least 256 bits (32 chars).
+# Key rotation: set JWT_SECRET to the new secret, JWT_KEY_ID to a new id, and list old
+# secrets in JWT_PREVIOUS_SECRETS (comma-separated) until existing access tokens expire.
 jwt:
   secret: ${JWT_SECRET:this-is-a-32-character-secret-key!!}
-  expiry-seconds: 3600
+  key-id: ${JWT_KEY_ID:v1}
+  previous-secrets: ${JWT_PREVIOUS_SECRETS:}
+  expiry-seconds: ${JWT_EXPIRY_SECONDS:3600}
+  refresh-expiry-seconds: ${JWT_REFRESH_EXPIRY_SECONDS:2592000}
 
 logging:
   level:

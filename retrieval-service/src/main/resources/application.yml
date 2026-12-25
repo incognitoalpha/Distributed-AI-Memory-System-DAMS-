@@ -88,6 +88,35 @@ retrieval:
   cache:
     ttl-seconds: 60
 
+# HyDE query rewriting configuration
+# provider: auto | local | openai | ollama
+# auto uses OpenAI when enabled+key are set, else Ollama when enabled, else deterministic local HyDE.
+hyde:
+  provider: ${HYDE_PROVIDER:auto}
+  temperature: 0.2
+  timeout-seconds: 20
+
+# Hybrid semantic/feature re-ranking configuration
+rerank:
+  candidate-weight: 0.30
+  relevance-weight: 0.70
+
+# OpenAI configuration (optional; used by HyDE when enabled)
+openai:
+  api:
+    enabled: ${OPENAI_API_ENABLED:false}
+    key: ${OPENAI_API_KEY:}
+    url: ${OPENAI_API_URL:https://api.openai.com/v1/chat/completions}
+
+# Local Ollama configuration (optional; used by HyDE when enabled)
+ollama:
+  enabled: ${OLLAMA_ENABLED:false}
+  base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+  chat-model: ${OLLAMA_CHAT_MODEL:llama3.2}
+
+llm:
+  model: ${LLM_MODEL:gpt-4o-mini}
+
 logging:
   level:
     com.aimemory: DEBUG

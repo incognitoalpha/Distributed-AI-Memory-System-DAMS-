@@ -34,20 +34,29 @@ management:
         include: health,info,metrics,prometheus
 
 # LLM configuration
+# provider: auto | local | openai | ollama
+# auto chooses openai when enabled+key are set, else ollama when enabled, else local.
 llm:
-  provider: openai
+  provider: ${LLM_PROVIDER:auto}
   model: ${LLM_MODEL:gpt-4o-mini}
-  temperature: 0.7
-  timeout-seconds: 30
+  temperature: ${LLM_TEMPERATURE:0.7}
+  timeout-seconds: ${LLM_TIMEOUT_SECONDS:30}
 
 # OpenAI configuration
-# Set LLM_ENABLED=true and OPENAI_API_KEY to call the OpenAI chat completions API.
-# When disabled, the agent returns a deterministic response grounded in retrieved memories.
+# Set OPENAI_API_ENABLED=true (or LLM_ENABLED=true) and OPENAI_API_KEY to call the
+# OpenAI chat completions API. When disabled, the agent returns a deterministic
+# response grounded in retrieved memories with citations.
 openai:
   api:
-    enabled: ${LLM_ENABLED:false}
+    enabled: ${OPENAI_API_ENABLED:${LLM_ENABLED:false}}
     key: ${OPENAI_API_KEY:}
     url: ${OPENAI_API_URL:https://api.openai.com/v1/chat/completions}
+
+# Local Ollama chat configuration (optional; no cloud usage)
+ollama:
+  enabled: ${OLLAMA_ENABLED:false}
+  base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+  chat-model: ${OLLAMA_CHAT_MODEL:llama3.2}
 
 # Token budget configuration
 token:

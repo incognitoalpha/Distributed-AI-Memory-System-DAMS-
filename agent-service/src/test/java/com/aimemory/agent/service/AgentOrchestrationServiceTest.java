@@ -136,6 +136,73 @@ class AgentOrchestrationServiceTest {
     }
 
     @Test
+    void processMessage_localProvider_returns_grounded_response_with_citations() {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
+        UUID memoryId = UUID.randomUUID();
+        List<RetrievedMemory> memories = List.of(
+                new RetrievedMemory(memoryId,
+                        "The user lives in Seattle and prefers tea over coffee.", 0.91, "EPISODIC", 0.8),
+                new RetrievedMemory(UUID.randomUUID(),
+                        "The user is allergic to peanuts.", 0.72, "EPISODIC", 0.7),
+                new RetrievedMemory(UUID.randomUUID(),
+                        "The user's favorite cafe is near Pike Place.", 0.60, "EPISODIC", 0.6),
+                new RetrievedMemory(UUID.randomUUID(),
+                        "Unused fourth memory.", 0.40, "EPISODIC", 0.4)
+        );
+        when(retrievalClient.retrieveMemories(anyString(), any(), any(), anyInt()))
+                .thenReturn(memories);
+        when(contextBuilder.buildPrompt(anyString(), any())).thenReturn("prompt");
+
+        AgentOrchestrationService.AgentResponse response = orchestrationService.processMessage(
+                "What do I like to drink?", tenantId, userId, conversationId);
+
+        assertFalse(response.error());
+        assertEquals(4, response.memoriesUsed());
+        String answer = response.response();
+        assertTrue(answer.contains("[1]"));
+        assertTrue(answer.contains("[2]"));
+        assertTrue(answer.contains("[3]"));
+        assertFalse(answer.contains("Unused fourth memory"),
+                "Local grounded answer should cite at most the top three memories");
+        assertTrue(answer.contains(memoryId.toString()));
+        assertTrue(answer.contains("relevance: 0.91"));
+        assertTrue(answer.contains("Sources:"));
+        assertTrue(answer.contains("Local grounded mode"));
+    }
+
+    @Test
+    void processMessage_localProvider_with_no_memories_explains_absence() {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
+        when(retrievalClient.retrieveMemories(anyString(), any(), any(), anyInt()))
+                .thenReturn(List.of());
+        when(contextBuilder.buildPrompt(anyString(), any())).thenReturn("prompt");
+
+        AgentOrchestrationService.AgentResponse response = orchestrationService.processMessage(
+                "What is my favorite color?", tenantId, userId, conversationId);
+
+        assertFalse(response.error());
+        assertEquals(0, response.memoriesUsed());
+        assertTrue(response.response().contains("don't have any saved memories"));
+        assertTrue(response.response().contains("What is my favorite color?"));
+    }
+
+    @Test
+    void extractMemoryCandidates_keeps_personal_sentences_and_falls_back() {
+        List<String> extracted = orchestrationService.extractMemoryCandidates(
+                "My name is Ada Lovelace. I live in Seattle and prefer tea. What is the weather today?");
+        assertTrue(extracted.stream().anyMatch(s -> s.contains("My name is Ada Lovelace")));
+        assertTrue(extracted.stream().anyMatch(s -> s.contains("I live in Seattle")));
+
+        List<String> fallback = orchestrationService.extractMemoryCandidates("Just checking in on you");
+        assertEquals(List.of("Just checking in on you"), fallback);
+        assertTrue(orchestrationService.extractMemoryCandidates("   ").isEmpty());
+    }
+
+    @Test
     void agentResponse_record() {
         // Arrange & Act
         AgentOrchestrationService.AgentResponse response = new AgentOrchestrationService.AgentResponse(

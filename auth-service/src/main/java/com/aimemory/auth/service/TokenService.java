@@ -7,18 +7,24 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 
 /**
  * Service for JWT token issuance and validation.
+ *
+ * <p>Supports signing-key rotation: tokens are signed with the configured current
+ * {@code jwt.secret} and tagged with {@code jwt.key-id}; validation accepts the current
+ * key plus any comma-separated secrets in {@code jwt.previous-secrets}.</p>
  *
  * @author agent
  * @since 1.0.0
@@ -32,12 +38,41 @@ public class TokenService {
     private static final long REFRESH_GRACE_SECONDS = 7L * 24 * 60 * 60;
 
     private final SecretKey secretKey;
+    private final List<SecretKey> verificationKeys;
+    private final String keyId;
     private final long jwtExpirySeconds;
 
+    /**
+     * Backwards-compatible constructor (no key rotation) used by unit tests.
+     */
+    public TokenService(String jwtSecret, long jwtExpirySeconds) {
+        this(jwtSecret, jwtExpirySeconds, "v1", "");
+    }
+
+    @Autowired
     public TokenService(
             @Value("${jwt.secret}") String jwtSecret,
-            @Value("${jwt.expiry-seconds:3600}") long jwtExpirySeconds) {
+            @Value("${jwt.expiry-seconds:3600}") long jwtExpirySeconds,
+            @Value("${jwt.key-id:v1}") String keyId,
+            @Value("${jwt.previous-secrets:}") String previousSecrets) {
         this.secretKey = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
+        this.verificationKeys = new ArrayList<>();
+        this.verificationKeys.add(this.secretKey);
+        if (previousSecrets != null && !previousSecrets.isBlank()) {
+            for (String previous : previousSecrets.split(",")) {
+                String candidate = previous.trim();
+                if (candidate.isEmpty()) {
+                    continue;
+                }
+                try {
+                    this.verificationKeys.add(
+                            Keys.hmacShaKeyFor(candidate.getBytes(StandardCharsets.UTF_8)));
+                } catch (Exception e) {
+                    log.warn("Ignoring invalid jwt.previous-secrets entry: {}", e.getMessage());
+                }
+            }
+        }
+        this.keyId = (keyId == null || keyId.isBlank()) ? "v1" : keyId;
         this.jwtExpirySeconds = jwtExpirySeconds;
     }
 
@@ -54,9 +89,11 @@ public class TokenService {
         Instant expiry = now.plusSeconds(jwtExpirySeconds);
 
         return Jwts.builder()
+                .header().keyId(keyId).and()
+                .id(UUID.randomUUID().toString())
                 .subject(userId.toString())
                 .claim("tenantId", tenantId.toString())
-                .claim("roles", roles)
+                .claim("roles", roles != null ? roles : List.of("ROLE_USER"))
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(expiry))
                 .issuer("auth-service")
@@ -65,23 +102,35 @@ public class TokenService {
     }
 
     /**
-     * Validates a JWT token and extracts claims.
+     * Validates a JWT token and extracts claims. Tries the current key first and
+     * then any previous keys configured for rotation.
      *
      * @param token the JWT token to validate
      * @return the token claims if valid
      * @throws JwtException if token is invalid or expired
      */
     public Claims validateToken(String token) {
-        try {
-            return Jwts.parser()
-                    .verifyWith(secretKey)
-                    .build()
-                    .parseSignedClaims(token)
-                    .getPayload();
-        } catch (JwtException e) {
-            log.warn("JWT validation failed: {}", e.getMessage());
-            throw e;
+        JwtException lastFailure = null;
+        for (SecretKey candidate : verificationKeys) {
+            try {
+                return Jwts.parser()
+                        .verifyWith(candidate)
+                        .build()
+                        .parseSignedClaims(token)
+                        .getPayload();
+            } catch (ExpiredJwtException e) {
+                // Signature verified against this key; token really is expired.
+                log.warn("JWT validation failed: {}", e.getMessage());
+                throw e;
+            } catch (JwtException e) {
+                lastFailure = e;
+            }
         }
+        if (lastFailure != null) {
+            log.warn("JWT validation failed: {}", lastFailure.getMessage());
+            throw lastFailure;
+        }
+        throw new JwtException("No verification key available");
     }
 
     /**
@@ -117,9 +166,10 @@ public class TokenService {
     }
 
     /**
-     * Refreshes an existing token, returning a new token with same claims.
-     * Tokens expired within the refresh grace period are accepted as long as
-     * their signature is valid.
+     * Legacy helper that refreshes an existing JWT, returning a new token with the same
+     * claims. Tokens expired within the refresh grace period are accepted as long as
+     * their signature is valid. New login/refresh flows use persisted, rotating refresh
+     * tokens in {@link AuthService}.
      *
      * @param token the existing token
      * @return a new token with extended expiry
@@ -145,5 +195,13 @@ public class TokenService {
 
         log.info("Refreshing token for userId={}", userId);
         return generateToken(tenantId, userId, roles);
+    }
+
+    public long getJwtExpirySeconds() {
+        return jwtExpirySeconds;
+    }
+
+    public String getKeyId() {
+        return keyId;
     }
 }

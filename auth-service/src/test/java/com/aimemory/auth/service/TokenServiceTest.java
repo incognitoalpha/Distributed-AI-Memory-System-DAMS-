@@ -2,9 +2,12 @@ package com.aimemory.auth.service;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
@@ -130,5 +133,46 @@ class TokenServiceTest {
         String token2 = tokenService.generateToken(tenantId, UUID.randomUUID(), List.of("ROLE_USER"));
 
         assertFalse(token1.equals(token2));
+    }
+
+    @Test
+    void generated_token_has_key_id_header() {
+        TokenService rotated = new TokenService(SECRET, EXPIRY, "v2", "");
+        String token = rotated.generateToken(UUID.randomUUID(), UUID.randomUUID(), List.of("ROLE_USER"));
+
+        var parsed = Jwts.parser()
+                .verifyWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .build()
+                .parseSignedClaims(token);
+        assertEquals("v2", parsed.getHeader().getKeyId());
+        assertEquals("v2", rotated.getKeyId());
+    }
+
+    @Test
+    void validate_accepts_token_signed_with_previous_secret_during_rotation() {
+        String oldSecret = "this-was-the-previous-32-char-key!!";
+        String newSecret = "this-is-the-new-current-32-char-key!";
+        TokenService oldIssuer = new TokenService(oldSecret, EXPIRY);
+        TokenService rotated = new TokenService(newSecret, EXPIRY, "v2", oldSecret + ", ignored-short");
+
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        String oldToken = oldIssuer.generateToken(tenantId, userId, List.of("ROLE_USER"));
+        String newToken = rotated.generateToken(tenantId, userId, List.of("ROLE_USER"));
+
+        Claims oldClaims = rotated.validateToken(oldToken);
+        Claims newClaims = rotated.validateToken(newToken);
+        assertEquals(userId.toString(), oldClaims.getSubject());
+        assertEquals(tenantId, rotated.extractTenantId(oldClaims));
+        var newHeader = Jwts.parser()
+                .verifyWith(Keys.hmacShaKeyFor(newSecret.getBytes(StandardCharsets.UTF_8)))
+                .build()
+                .parseSignedClaims(newToken)
+                .getHeader();
+        assertEquals("v2", newHeader.getKeyId());
+        assertNotNull(newClaims);
+
+        // The old service must not accept tokens signed by the new key.
+        assertThrows(JwtException.class, () -> oldIssuer.validateToken(newToken));
     }
 }

@@ -66,6 +66,22 @@ public class MemoryController {
     }
 
     /**
+     * Lists active memories for the authenticated user, ordered by importance score.
+     */
+    @GetMapping
+    @PreAuthorize("hasRole('AGENT') or hasRole('USER')")
+    public ResponseEntity<List<MemoryResponse>> listMemories(
+            @RequestParam(defaultValue = "50") int limit,
+            @AuthenticationPrincipal UserDetails principal) {
+
+        UUID tenantId = TenantContext.getTenantId();
+        UUID userId = TenantContext.getUserId();
+
+        log.debug("Listing memories for tenantId={} userId={} limit={}", tenantId, userId, limit);
+        return ResponseEntity.ok(writeService.list(tenantId, userId, limit));
+    }
+
+    /**
      * Retrieves a memory by ID.
      */
     @GetMapping("/{memoryId}")

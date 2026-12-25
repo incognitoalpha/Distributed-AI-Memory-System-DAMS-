@@ -1,0 +1,1088 @@
+openapi: 3.0.3
+info:
+  title: DAMS - Distributed AI Memory System API
+  version: 1.0.0
+  description: |
+    Backend API for DAMS: persistent, tenant-isolated long-term memory for AI agents.
+
+    **Authentication flow**
+    1. `POST /auth/register` creates a tenant workspace and its first admin user, returning an access token and a refresh token.
+    2. `POST /auth/login` exchanges email + password for a fresh token pair.
+    3. Send `Authorization: Bearer <accessToken>` on every protected request.
+    4. Rotate refresh tokens with `POST /auth/refresh`; refresh tokens are single-use and reuse revokes all sessions.
+    5. Revoke with `POST /auth/logout` (one refresh token) or `POST /auth/logout-all` (all sessions for the user).
+
+    **Identity headers**
+    The gateway validates the JWT and injects `X-Tenant-Id`, `X-User-Id` and `X-User-Roles` for downstream services; client-supplied values are stripped. Clients must never send these headers themselves.
+
+    **Local deployment only** - change default secrets and credentials before any non-local use.
+  contact:
+    name: DAMS
+servers:
+  - url: http://localhost:8080
+    description: Local API Gateway
+tags:
+  - name: Auth
+    description: Registration, login, refresh-token rotation, tenant and user administration
+  - name: Memories
+    description: Memory CRUD and version history
+  - name: Retrieval
+    description: Hybrid semantic + keyword retrieval pipeline (HyDE, RRF, re-ranking, budget allocation)
+  - name: Agent
+    description: Conversational agent grounded in retrieved memories
+  - name: Embedding Models
+    description: Active embedding model metadata, switching and batch reindexing
+  - name: GDPR
+    description: Right-to-export and right-to-erasure workflows
+  - name: Pruning
+    description: Memory lifecycle - pruning runs, hard delete, and cluster summarization
+security:
+  - bearerAuth: []
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new tenant workspace and admin user
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Workspace created and tokens issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate a refresh token and issue a new token pair
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: Token pair rotated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke a refresh token (idempotent)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: Refresh token revoked
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /auth/logout-all:
+    post:
+      tags: [Auth]
+      summary: Revoke all refresh tokens for the authenticated user
+      responses:
+        '200':
+          description: Sessions revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revokedSessions:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get the authenticated user and tenant
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentUserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/tenant:
+    get:
+      tags: [Auth]
+      summary: Get the current tenant
+      responses:
+        '200':
+          description: Tenant details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantResponse'
+    put:
+      tags: [Auth]
+      summary: Rename the current tenant (ROLE_ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTenantRequest'
+      responses:
+        '200':
+          description: Tenant updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /auth/users:
+    get:
+      tags: [Auth]
+      summary: List users in the current tenant (ROLE_ADMIN)
+      responses:
+        '200':
+          description: Tenant users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Auth]
+      summary: Create a user in the current tenant (ROLE_ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /auth/users/{userId}/roles:
+    put:
+      tags: [Auth]
+      summary: Update a user's roles (ROLE_ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRolesRequest'
+      responses:
+        '200':
+          description: Roles updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /auth/users/{userId}:
+    delete:
+      tags: [Auth]
+      summary: Deactivate a user and revoke their sessions (ROLE_ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: User deactivated
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /auth/health:
+    get:
+      tags: [Auth]
+      summary: Auth service health check
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/memories:
+    get:
+      tags: [Memories]
+      summary: List active memories for the authenticated user
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: Memories ordered by importance
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MemoryResponse'
+    post:
+      tags: [Memories]
+      summary: Create a memory (triggers embedding + indexing via Kafka)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryCreateRequest'
+      responses:
+        '201':
+          description: Memory created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/memories/{memoryId}:
+    get:
+      tags: [Memories]
+      summary: Get a memory by ID
+      parameters:
+        - $ref: '#/components/parameters/MemoryId'
+      responses:
+        '200':
+          description: Memory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Memories]
+      summary: Update memory content (creates a new version)
+      parameters:
+        - $ref: '#/components/parameters/MemoryId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryUpdateRequest'
+      responses:
+        '200':
+          description: Updated memory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Memories]
+      summary: Soft-delete a memory
+      parameters:
+        - $ref: '#/components/parameters/MemoryId'
+      responses:
+        '204':
+          description: Memory soft-deleted
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/memories/{memoryId}/versions:
+    get:
+      tags: [Memories]
+      summary: Get version history for a memory
+      parameters:
+        - $ref: '#/components/parameters/MemoryId'
+      responses:
+        '200':
+          description: Version history
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MemoryVersion'
+  /api/v1/retrieval:
+    post:
+      tags: [Retrieval]
+      summary: Retrieve relevant memories for a query
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetrievalRequest'
+      responses:
+        '200':
+          description: Ranked memories within the token budget
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetrievalResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/agent/converse:
+    post:
+      tags: [Agent]
+      summary: Send a message to the memory-grounded agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConversationRequest'
+      responses:
+        '200':
+          description: Agent response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentResponse'
+  /api/v1/agent/health:
+    get:
+      tags: [Agent]
+      summary: Agent service health check
+      responses:
+        '200':
+          description: OK
+  /api/v1/embedding-models/current:
+    get:
+      tags: [Embedding Models]
+      summary: Get the active embedding model
+      responses:
+        '200':
+          description: Active model metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbeddingModelInfo'
+  /api/v1/embedding-models/reindex:
+    post:
+      tags: [Embedding Models]
+      summary: Run the batch reindex job synchronously
+      responses:
+        '200':
+          description: Reindex job result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReindexJobStatus'
+  /api/v1/embedding-models/switch:
+    post:
+      tags: [Embedding Models]
+      summary: Switch the active embedding model and publish reindex.triggered
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SwitchModelRequest'
+      responses:
+        '200':
+          description: Model switched
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchModelResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/embedding-models/health:
+    get:
+      tags: [Embedding Models]
+      summary: Embedding service health check
+      responses:
+        '200':
+          description: OK
+  /api/v1/gdpr/erasure:
+    post:
+      tags: [GDPR]
+      summary: Initiate a GDPR erasure request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GdprErasureRequest'
+      responses:
+        '202':
+          description: Erasure accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                  message:
+                    type: string
+  /api/v1/gdpr/erasure/{requestId}:
+    get:
+      tags: [GDPR]
+      summary: Check erasure request status
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Request status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/gdpr/export/{userId}:
+    get:
+      tags: [GDPR]
+      summary: Export all stored data for a user
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: JSON export payload
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/pruning/status:
+    get:
+      tags: [Pruning]
+      summary: Get pruning thresholds and queue/memory counters
+      responses:
+        '200':
+          description: Pruning status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/pruning/run:
+    post:
+      tags: [Pruning]
+      summary: Run pruning for the caller's tenant (ROLE_ADMIN via gateway)
+      responses:
+        '200':
+          description: Pruning run result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PruneRunResult'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/pruning/hard-delete:
+    post:
+      tags: [Pruning]
+      summary: Permanently delete soft-deleted memories whose hold expired (ROLE_ADMIN)
+      responses:
+        '200':
+          description: Hard delete result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: integer
+                  startedAt:
+                    type: string
+                    format: date-time
+                  completedAt:
+                    type: string
+                    format: date-time
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/pruning/memories/{memoryId}/soft-delete:
+    post:
+      tags: [Pruning]
+      summary: Soft-delete a single memory in the caller's tenant (ROLE_ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/MemoryId'
+      responses:
+        '200':
+          description: Soft delete result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  memoryId:
+                    type: string
+                    format: uuid
+                  tenantId:
+                    type: string
+                    format: uuid
+                  deleted:
+                    type: boolean
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/pruning/summarize:
+    post:
+      tags: [Pruning]
+      summary: Summarize memories into a persisted semantic memory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SummarizeRequest'
+      responses:
+        '200':
+          description: Summary created as a new SEMANTIC memory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SummarizeResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    MemoryId:
+      name: memoryId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing or invalid credentials/token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Resource already exists
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        status:
+          type: integer
+        errorCode:
+          type: string
+        message:
+          type: string
+        traceId:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+    RegisterRequest:
+      type: object
+      required: [tenantName, email, password]
+      properties:
+        tenantName:
+          type: string
+          maxLength: 200
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        displayName:
+          type: string
+          maxLength: 200
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+    RefreshTokenRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+    LogoutRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+    CreateUserRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        displayName:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+            enum: [ROLE_USER, ROLE_ADMIN, ROLE_AGENT]
+    UpdateRolesRequest:
+      type: object
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [ROLE_USER, ROLE_ADMIN, ROLE_AGENT]
+    UpdateTenantRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          maxLength: 200
+    AuthResponse:
+      type: object
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+          description: Access token lifetime in seconds
+        issuedAt:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/UserResponse'
+        tenant:
+          $ref: '#/components/schemas/TenantResponse'
+    TenantResponse:
+      type: object
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    UserResponse:
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+        active:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    CurrentUserResponse:
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+        active:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        tenant:
+          $ref: '#/components/schemas/TenantResponse'
+    MemoryType:
+      type: string
+      enum: [EPISODIC, SEMANTIC]
+    MemoryCreateRequest:
+      type: object
+      required: [content, memoryType, sourceConversationId, sourceSessionId]
+      properties:
+        content:
+          type: string
+        memoryType:
+          $ref: '#/components/schemas/MemoryType'
+        sourceConversationId:
+          type: string
+          format: uuid
+        sourceSessionId:
+          type: string
+          format: uuid
+    MemoryUpdateRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+    MemoryResponse:
+      type: object
+      properties:
+        memoryId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        content:
+          type: string
+        memoryType:
+          $ref: '#/components/schemas/MemoryType'
+        sourceConversationId:
+          type: string
+          format: uuid
+        sourceSessionId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+        replacesMemoryId:
+          type: string
+          format: uuid
+          nullable: true
+        embeddingModelVersion:
+          type: string
+        embeddingDimension:
+          type: integer
+        importanceScore:
+          type: number
+          format: double
+        retrievalCount:
+          type: integer
+          format: int64
+        lastRetrievedAt:
+          type: string
+          format: date-time
+          nullable: true
+        softDeleted:
+          type: boolean
+        softDeletedAt:
+          type: string
+          format: date-time
+          nullable: true
+        hardDeleteEligibleAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    MemoryVersion:
+      type: object
+      properties:
+        versionId:
+          type: string
+          format: uuid
+        memoryId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+        content:
+          type: string
+        changeReason:
+          type: string
+        modifiedBy:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+    RetrievalRequest:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+        tokenBudget:
+          type: integer
+          default: 2048
+    RetrievalResponse:
+      type: object
+      properties:
+        memories:
+          type: array
+          items:
+            type: object
+            properties:
+              memoryId:
+                type: string
+                format: uuid
+              content:
+                type: string
+              score:
+                type: number
+                format: double
+              memoryType:
+                type: string
+              importanceScore:
+                type: number
+                format: double
+        count:
+          type: integer
+        tokenBudget:
+          type: integer
+    ConversationRequest:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+        conversationId:
+          type: string
+          format: uuid
+    AgentResponse:
+      type: object
+      properties:
+        response:
+          type: string
+        conversationId:
+          type: string
+          format: uuid
+        memoriesUsed:
+          type: integer
+        error:
+          type: boolean
+    EmbeddingModelInfo:
+      type: object
+      properties:
+        modelName:
+          type: string
+        modelVersion:
+          type: string
+        fullVersion:
+          type: string
+        dimension:
+          type: integer
+        isActive:
+          type: boolean
+    SwitchModelRequest:
+      type: object
+      required: [modelName, modelVersion, dimension]
+      properties:
+        modelName:
+          type: string
+        modelVersion:
+          type: string
+        dimension:
+          type: integer
+          minimum: 1
+    SwitchModelResponse:
+      type: object
+      properties:
+        modelName:
+          type: string
+        modelVersion:
+          type: string
+        fullVersion:
+          type: string
+        dimension:
+          type: integer
+        reindexTriggered:
+          type: boolean
+    ReindexJobStatus:
+      type: object
+      properties:
+        executionId:
+          type: integer
+          format: int64
+        status:
+          type: string
+        memoriesRead:
+          type: integer
+          format: int64
+        memoriesReindexed:
+          type: integer
+          format: int64
+        exitCode:
+          type: string
+    GdprErasureRequest:
+      type: object
+      required: [userId]
+      properties:
+        userId:
+          type: string
+          format: uuid
+    PruneRunResult:
+      type: object
+      properties:
+        tenantsProcessed:
+          type: integer
+        candidates:
+          type: integer
+        pruned:
+          type: integer
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+    SummarizeRequest:
+      type: object
+      required: [memoryIds]
+      properties:
+        memoryIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uuid
+        sourceConversationId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+          description: Optional when calling through the gateway (X-User-Id header is used)
+        pruneSources:
+          type: boolean
+          default: false
+    SummarizeResult:
+      type: object
+      properties:
+        memoryId:
+          type: string
+          format: uuid
+        summary:
+          type: string
+        sourceMemoryCount:
+          type: integer
+        prunedSourceCount:
+          type: integer
+        sourceConversationId:
+          type: string
+          format: uuid

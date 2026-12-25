@@ -28,6 +28,9 @@ spring:
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
 
   batch:
+    job:
+      # Only run the reindex job when explicitly triggered (REST or reindex.triggered event).
+      enabled: false
     jdbc:
       initialize-schema: always
 
@@ -42,16 +45,26 @@ management:
       exposure:
         include: health,info,metrics,prometheus
 
-# Embedding model configuration
+# Embedding configuration
+# provider: auto | local | ollama | openai (auto uses openai when enabled, else ollama when enabled, else local)
 embedding:
+  provider: ${EMBEDDING_PROVIDER:auto}
   model:
-    name: text-embedding-3-small
-    version: v1
-    dimension: 1536
+    name: ${EMBEDDING_MODEL_NAME:text-embedding-3-small}
+    version: ${EMBEDDING_MODEL_VERSION:v1}
+    dimension: ${EMBEDDING_MODEL_DIMENSION:1536}
+
+# Local Ollama embeddings (optional; no cloud usage). Example:
+# EMBEDDING_PROVIDER=ollama EMBEDDING_MODEL_NAME=nomic-embed-text EMBEDDING_MODEL_DIMENSION=768
+ollama:
+  enabled: ${OLLAMA_ENABLED:false}
+  base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+  embedding-model: ${OLLAMA_EMBEDDING_MODEL:}
+  timeout-seconds: ${OLLAMA_TIMEOUT_SECONDS:30}
 
 # OpenAI configuration
 # Set OPENAI_API_ENABLED=true and OPENAI_API_KEY to call the OpenAI embeddings API.
-# When disabled, a deterministic local hashed bag-of-words embedding is used.
+# When disabled, the local embedding provider is used.
 openai:
   api:
     enabled: ${OPENAI_API_ENABLED:false}
@@ -60,7 +73,7 @@ openai:
 
 # Reindex configuration
 reindex:
-  chunk-size: 500
+  chunk-size: ${REINDEX_CHUNK_SIZE:500}
 
 # Resilience4j circuit breaker
 resilience4j:
