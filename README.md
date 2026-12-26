@@ -452,10 +452,6 @@ CI runs on every push to `main` (compile, tests, boot JAR build, checkstyle job,
 - [docs/adr/](docs/adr/) - Architecture Decision Records.
 - [docs/runbooks/](docs/runbooks/) - Operational guides for reindexing and compliance.
 
-## Contributing
-
-Please see `CLAUDE.md` for development guidelines, coding standards, and build commands.
-
 ---
 
 © 2026 AI Memory Systems Enterprise. All rights reserved.
